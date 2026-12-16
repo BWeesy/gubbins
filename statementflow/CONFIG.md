@@ -17,6 +17,7 @@ Configuration is split into **public** and **private**:
 | `config/categories.yaml`      | private    | configurable outflow buckets              |
 | `config/rules.yaml`           | private    | hand-authored classification rules        |
 | `config/rules.learned.yaml`   | private    | app-written learned rules (never by hand) |
+| `config/categories.learned.yaml` | private | app-written categories and labels (never by hand) |
 
 Only the `*.example.yaml` templates for the private files are committed. The
 real files are gitignored.
@@ -25,8 +26,9 @@ real files are gitignored.
 
 `APP_CONFIG_DIR` names the directory holding the private config files. Default
 `./config` in dev; `/var/lib/statementflow/config` under systemd. Config is user
-intent — the app never writes it back, except learned rules, which go to a
-separate `rules.learned.yaml` so hand-authored `rules.yaml` is never clobbered.
+intent — the app never writes it back. The two exceptions go to their own
+app-written files, so hand-authored ones are never clobbered: learned rules
+(`rules.learned.yaml`) and app-managed categories (`categories.learned.yaml`).
 
 ## `users.yaml`
 
@@ -83,6 +85,25 @@ outflow/income buckets and the defaults for an unmatched debit/credit;
 defaults are `savings`/`bills`/`investment` (outflow) and a single generic
 income bucket.
 
+## `categories.learned.yaml` (app-written)
+
+Written by the categories API (`POST /categories`, `PATCH /categories/{id}`,
+`DELETE /categories/{id}`). Merged over `categories.yaml` when config loads:
+
+```yaml
+categories:          # added in the app (same fields as categories.yaml)
+  - {id: water, label: Water, kind: outflow}
+labels:              # label overrides for hand-authored categories
+  bills: Household bills
+```
+
+The app validates every change with the loader's own checks before writing, so
+it cannot leave config that fails to load. It can only remove categories it
+added; a hand-authored one is removed by editing `categories.yaml`. Removing a
+category that is in use needs `?reassign_to=<id>` (same kind), which moves its
+transactions and learned rules first; a hand rule in `rules.yaml` that targets it
+always blocks removal. Private/gitignored.
+
 ## `rules.yaml`
 
 Hand-authored classification rules mapping a payee/description pattern to one of
@@ -101,10 +122,11 @@ and never rule-assigned.
 
 ## `rules.learned.yaml` (app-written)
 
-Written by the review UI's "remember this payee": assigning a bucket with
-*remember* ticked appends `{match, bucket}` here (the match normalised so it
-lines up with how descriptions are compared). The app only ever appends to this
-file and never touches `rules.yaml` (brief §8). Private/gitignored — its entries
+Written by the app, never by hand, in three ways: the review UI's "remember
+this payee" (adds `{match, bucket}`, the match normalised so it lines up with
+how descriptions are compared); the Remembered rules page (change or forget
+one); and the batch API (`POST /rules/learned`, previewed first with
+`POST /rules/learned/preview`). The app never touches `rules.yaml` (brief §8). Private/gitignored — its entries
 mirror real payees.
 
 ## Bank profiles (`profiles/*.yaml`)
