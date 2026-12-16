@@ -19,7 +19,7 @@ debit leg, so such debits classify as transfers rather than outflows
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -34,6 +34,7 @@ LEARNED_RULES_FILE = "rules.learned.yaml"
 class Rule:
     match: str  # stored normalised (upper-case); substring-tested
     bucket: str  # a configured category id, or "other"
+    source: str = field(default="hand", compare=False)  # 'hand' or 'learned'
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,11 +55,18 @@ class RuleSet:
         restricts to buckets valid for the transaction's direction (income
         buckets for a credit, outflow buckets for a debit), so an outflow rule
         never fires on a credit and vice versa."""
+        rule = self.rule_for(description_norm, allowed)
+        return rule.bucket if rule else None
+
+    def rule_for(
+        self, description_norm: str, allowed: set[str] | None = None
+    ) -> Rule | None:
+        """The rule that decides a description (first match wins), or None."""
         for rule in self.rules:
             if rule.match in description_norm and (
                 allowed is None or rule.bucket in allowed
             ):
-                return rule.bucket
+                return rule
         return None
 
     def known_destination_for(self, description_norm: str) -> str | None:
@@ -85,7 +93,7 @@ def _parse_bucket(value: str, valid_buckets: set[str] | None) -> str:
 
 
 def _load_rules_file(
-    path: Path, valid_buckets: set[str] | None
+    path: Path, valid_buckets: set[str] | None, source: str
 ) -> tuple[list[Rule], list[KnownDestination]]:
     if not path.exists():
         return [], []
@@ -94,6 +102,7 @@ def _load_rules_file(
         Rule(
             match=str(r["match"]).strip().upper(),
             bucket=_parse_bucket(r["bucket"], valid_buckets),
+            source=source,
         )
         for r in data.get("rules", [])
     ]
@@ -110,14 +119,21 @@ def load_ruleset(directory: Path, valid_buckets: set[str] | None = None) -> Rule
     """Load ``rules.yaml`` then append ``rules.learned.yaml``. Hand rules are
     placed first so they take precedence over learned ones. When
     ``valid_buckets`` is given, every rule's bucket is validated against it."""
-    hand_rules, hand_dests = _load_rules_file(directory / RULES_FILE, valid_buckets)
-    learned_rules, learned_dests = _load_rules_file(
-        directory / LEARNED_RULES_FILE, valid_buckets
+    hand_rules, hand_dests = _load_rules_file(directory / RULES_FILE, valid_buckets, "hand")
+    learned, learned_dests = _load_rules_file(
+        directory / LEARNED_RULES_FILE, valid_buckets, "learned"
     )
     return RuleSet(
-        rules=tuple(hand_rules + learned_rules),
+        rules=tuple(hand_rules + learned),
         known_destinations=tuple(hand_dests + learned_dests),
     )
+
+
+def all_rules(directory: Path) -> list[Rule]:
+    """Every rule, hand first then learned, WITHOUT bucket validation -- for
+    reporting what uses a category, including a rule that no longer loads."""
+    return (_load_rules_file(directory / RULES_FILE, None, "hand")[0]
+            + _load_rules_file(directory / LEARNED_RULES_FILE, None, "learned")[0])
 
 
 _LEARNED_HEADER = (
@@ -150,7 +166,8 @@ def learned_rules(directory: Path) -> list[Rule]:
     since been removed from categories.yaml is still listed, so it can be
     fixed or deleted)."""
     return [
-        Rule(match=_norm(r["match"]), bucket=str(r["bucket"]).strip().lower())
+        Rule(match=_norm(r["match"]), bucket=str(r["bucket"]).strip().lower(),
+             source="learned")
         for r in _read_learned(directory)["rules"]
     ]
 
@@ -195,6 +212,37 @@ def update_learned(
     ]
     _write_learned(directory, data)
     return before
+
+
+def merge_learned(
+    current: list[Rule], *, upserts: list[tuple[str, str]], removals: list[str]
+) -> list[Rule]:
+    """The learned list after removing ``removals`` and upserting ``upserts``
+    (match, bucket): an existing match keeps its position and takes the new
+    bucket; a new one is appended. Pure -- the preview and the apply both use it,
+    so they cannot disagree."""
+    gone = {_norm(m) for m in removals}
+    merged = {r.match: r.bucket for r in current if r.match not in gone}
+    for match, bucket in upserts:
+        merged[_norm(match)] = str(bucket).strip().lower()
+    return [Rule(m, b, source="learned") for m, b in merged.items()]
+
+
+def validated(rules: list[Rule], valid_buckets: set[str]) -> list[Rule]:
+    """Check every rule's bucket as the loader would (ValueError if not), and
+    that no match text is empty."""
+    for r in rules:
+        if not r.match:
+            raise ValueError("a rule's match text is empty")
+        _parse_bucket(r.bucket, valid_buckets)
+    return rules
+
+
+def write_learned_rules(directory: Path, rules: list[Rule]) -> None:
+    """Replace the learned rules (keeping any learned known_destinations)."""
+    data = _read_learned(directory)
+    data["rules"] = [{"match": r.match, "bucket": r.bucket} for r in rules]
+    _write_learned(directory, data)
 
 
 def forget_learned(directory: Path, *, match: str) -> Rule | None:
