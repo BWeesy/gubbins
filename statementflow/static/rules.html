@@ -1,0 +1,129 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT
+  StatementFlow remembered rules: what the review queue's "remember" has learned,
+  so a mistaken rule can be corrected or forgotten. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StatementFlow — Remembered</title>
+  <link rel="stylesheet" href="/static/theme.css">
+</head>
+<body>
+<main class="review">
+  <h1>Remembered</h1>
+  <p class="muted">
+    Rules saved with “remember” in the review queue. Any description containing the
+    text gets the bucket. Changing or forgetting a rule moves every transaction it
+    covered, including the one you remembered it from; forgotten ones go back to the
+    review queue.
+  </p>
+  <p class="review-bar">
+    <span id="status" class="muted">Loading…</span>
+    <span id="note" class="note" hidden></span>
+  </p>
+  <ul id="rules" class="queue" hidden></ul>
+  <p style="margin-top: 1rem;">
+    <a href="/static/review.html">← Review queue</a> · <a href="/">Back to the flow</a>
+  </p>
+
+  <script>
+    let BUCKETS = [];
+
+    function el(tag, className, textContent) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (textContent !== undefined) node.textContent = textContent;
+      return node;
+    }
+
+    function labelOf(id) {
+      return (BUCKETS.find(b => b.id === id) || { label: id }).label;
+    }
+
+    function render(data) {
+      BUCKETS = data.buckets;
+      const list = document.querySelector('#rules');
+      list.innerHTML = '';
+      for (const rule of data.rules) list.appendChild(ruleFor(rule));
+      list.hidden = data.rules.length === 0;
+      document.querySelector('#status').textContent = data.rules.length
+        ? `${data.rules.length} remembered`
+        : 'Nothing remembered yet';
+    }
+
+    function ruleFor(rule) {
+      const li = el('li', 'item');
+
+      const head = el('div', 'item-head');
+      const what = el('div', 'item-what');
+      what.append(el('div', 'item-desc', rule.match));
+      what.append(el('div', 'item-meta',
+        `${labelOf(rule.bucket)} · ${rule.transactions} transaction${rule.transactions === 1 ? '' : 's'}`));
+      head.append(what);
+
+      const controls = el('div', 'item-controls');
+      const matchInput = el('input');
+      matchInput.type = 'text';
+      matchInput.value = rule.match;
+      matchInput.setAttribute('aria-label', 'Description contains');
+      matchInput.className = 'grow';
+
+      const select = el('select');
+      select.setAttribute('aria-label', 'Bucket');
+      for (const [kind, name] of [['outflow', 'Spending'], ['income', 'Income']]) {
+        const group = el('optgroup');
+        group.label = name;
+        for (const b of BUCKETS.filter(b => b.kind === kind)) {
+          const opt = el('option', '', b.label);
+          opt.value = b.id;
+          group.appendChild(opt);
+        }
+        select.appendChild(group);
+      }
+      // A bucket since removed from categories.yaml still shows, so it can be fixed.
+      if (!BUCKETS.some(b => b.id === rule.bucket)) {
+        const opt = el('option', '', rule.bucket + ' (no longer configured)');
+        opt.value = rule.bucket;
+        select.prepend(opt);
+      }
+      select.value = rule.bucket;
+
+      const save = el('button', '', 'Save');
+      save.onclick = () => send('PUT', '/rules/learned', {
+        match: rule.match, new_match: matchInput.value, bucket: select.value,
+      }, `Updated “${matchInput.value.trim().toUpperCase()}”`);
+      const forget = el('button', 'danger', 'Forget');
+      forget.onclick = () => send('DELETE',
+        '/rules/learned?' + new URLSearchParams({ match: rule.match }),
+        null, `Forgot “${rule.match}”`);
+
+      controls.append(matchInput, select, save, forget);
+      li.append(head, controls);
+      return li;
+    }
+
+    async function send(method, url, body, message) {
+      for (const b of document.querySelectorAll('#rules button')) b.disabled = true;
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!res.ok) {
+        const detail = (await res.json().catch(() => ({}))).detail || res.status;
+        alert('Failed: ' + detail);
+        for (const b of document.querySelectorAll('#rules button')) b.disabled = false;
+        return;
+      }
+      render(await res.json());
+      const note = document.querySelector('#note');
+      note.textContent = message;
+      note.hidden = false;
+    }
+
+    fetch('/rules/learned').then(r => r.json()).then(render);
+  </script>
+</main>
+</body>
+</html>

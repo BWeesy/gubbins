@@ -120,6 +120,41 @@ def load_ruleset(directory: Path, valid_buckets: set[str] | None = None) -> Rule
     )
 
 
+_LEARNED_HEADER = (
+    "# StatementFlow learned rules -- WRITTEN BY THE APP.\n"
+    "# Do not hand-edit; hand-authored rules belong in rules.yaml.\n"
+    "# Private/gitignored: entries mirror real payees.\n"
+)
+
+
+def _read_learned(directory: Path) -> dict:
+    path = directory / LEARNED_RULES_FILE
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+    data = data or {}
+    data.setdefault("rules", [])
+    return data
+
+
+def _write_learned(directory: Path, data: dict) -> None:
+    (directory / LEARNED_RULES_FILE).write_text(
+        _LEARNED_HEADER + yaml.safe_dump(data, sort_keys=False), encoding="utf-8"
+    )
+
+
+def _norm(match: str) -> str:
+    return str(match).strip().upper()
+
+
+def learned_rules(directory: Path) -> list[Rule]:
+    """The learned rules, in file order (unvalidated: a rule whose bucket has
+    since been removed from categories.yaml is still listed, so it can be
+    fixed or deleted)."""
+    return [
+        Rule(match=_norm(r["match"]), bucket=str(r["bucket"]).strip().lower())
+        for r in _read_learned(directory)["rules"]
+    ]
+
+
 def remember_payee(directory: Path, *, match: str, bucket: str) -> None:
     """Append a learned rule to ``rules.learned.yaml`` (created if absent).
 
@@ -128,21 +163,47 @@ def remember_payee(directory: Path, *, match: str, bucket: str) -> None:
     descriptions are compared. The caller is responsible for validating
     ``bucket`` against the configured categories.
     """
-    path = directory / LEARNED_RULES_FILE
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
-    data = data or {}
-    rules = data.setdefault("rules", [])
-    normalised = match.strip().upper()
+    data = _read_learned(directory)
+    rules = data["rules"]
+    normalised = _norm(match)
     # Idempotent: don't append a learned rule that already maps this exact match.
     for existing in rules:
-        if str(existing.get("match", "")).strip().upper() == normalised:
+        if _norm(existing.get("match", "")) == normalised:
             existing["bucket"] = bucket
             break
     else:
         rules.append({"match": normalised, "bucket": bucket})
-    header = (
-        "# StatementFlow learned rules -- WRITTEN BY THE APP.\n"
-        "# Do not hand-edit; hand-authored rules belong in rules.yaml.\n"
-        "# Private/gitignored: entries mirror real payees.\n"
-    )
-    path.write_text(header + yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _write_learned(directory, data)
+
+
+def update_learned(
+    directory: Path, *, match: str, new_match: str, bucket: str
+) -> Rule | None:
+    """Change a learned rule's text and/or bucket, in place. If ``new_match``
+    is already another learned rule's text, the two merge into one. Returns the
+    rule as it was, or None if no learned rule has ``match``."""
+    data = _read_learned(directory)
+    rules = data["rules"]
+    old_norm, new_norm = _norm(match), _norm(new_match)
+    index = next((i for i, r in enumerate(rules) if _norm(r["match"]) == old_norm), None)
+    if index is None:
+        return None
+    before = Rule(match=old_norm, bucket=str(rules[index]["bucket"]).strip().lower())
+    rules[index] = {"match": new_norm, "bucket": bucket}
+    data["rules"] = [
+        r for i, r in enumerate(rules) if i == index or _norm(r["match"]) != new_norm
+    ]
+    _write_learned(directory, data)
+    return before
+
+
+def forget_learned(directory: Path, *, match: str) -> Rule | None:
+    """Remove a learned rule. Returns the removed rule, or None if absent."""
+    data = _read_learned(directory)
+    norm = _norm(match)
+    removed = next((r for r in data["rules"] if _norm(r["match"]) == norm), None)
+    if removed is None:
+        return None
+    data["rules"] = [r for r in data["rules"] if r is not removed]
+    _write_learned(directory, data)
+    return Rule(match=norm, bucket=str(removed["bucket"]).strip().lower())
