@@ -134,6 +134,39 @@ def test_remember_learns_payee_token_not_full_description(client):
     assert resp.json()["remembered"] == "COFFEE BAR"
 
 
+def test_remember_clears_other_queued_rows_it_matches(client):
+    """Remembering a payee applies the rule straight away: the other queued rows
+    for that payee leave the queue (and are reported back so the page can drop
+    them), without waiting for the next upload."""
+    tc, _ = client
+    _upload(tc)
+    items = tc.get("/review").json()["items"]
+    coffees = [i for i in items if i["payee"] == "COFFEE BAR"]
+    assert len(coffees) == 2
+    first, second = coffees
+    resp = tc.post(f"/review/{first['id']}", json={"bucket": "other", "remember": True})
+    assert resp.json()["cleared"] == [second["id"]]
+    remaining = {i["id"] for i in tc.get("/review").json()["items"]}
+    assert remaining == {i["id"] for i in items} - {first["id"], second["id"]}
+
+
+def test_save_without_remember_clears_nothing_else(client):
+    tc, _ = client
+    _upload(tc)
+    items = tc.get("/review").json()["items"]
+    resp = tc.post(f"/review/{items[0]['id']}", json={"bucket": "other"})
+    assert resp.json()["cleared"] == []
+    assert len(tc.get("/review").json()["items"]) == len(items) - 1
+
+
+def test_review_carries_bucket_labels(client):
+    tc, _ = client
+    _upload(tc)
+    labels = tc.get("/review").json()["bucket_labels"]
+    assert labels["other"] == "Other" and labels["income"] == "Income"
+    assert set(labels) == {"bills", "investment", "other", "savings", "income"}
+
+
 def test_remember_accepts_an_explicit_match_override(client):
     tc, settings = client
     _upload(tc)

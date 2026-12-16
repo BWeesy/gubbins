@@ -12,95 +12,119 @@
 <body>
 <main class="review">
   <h1>Review queue</h1>
-  <p id="status" class="muted">Loading…</p>
-  <div class="scroll">
-  <table id="queue" hidden>
-    <thead>
-      <tr>
-        <th>Date</th><th>Account</th><th>Description</th><th>Hint</th>
-        <th style="text-align: right;">Amount</th><th>Bucket</th><th></th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
-  </div>
+  <p class="review-bar">
+    <span id="status" class="muted">Loading…</span>
+    <span id="note" class="note" hidden></span>
+  </p>
+  <ul id="queue" class="queue" hidden></ul>
   <p style="margin-top: 1rem;"><a href="/">← Back to the flow</a></p>
 
   <script>
-    let INCOME_BUCKETS = [], OUTFLOW_BUCKETS = [];
+    let INCOME_BUCKETS = [], OUTFLOW_BUCKETS = [], LABELS = {};
 
     async function load() {
+      // Apply the current rules first, so rules remembered earlier (or added to
+      // rules.yaml by hand) clear their rows before the queue is shown.
+      await fetch('/classify', { method: 'POST' });
       const res = await fetch('/review');
       const data = await res.json();
       INCOME_BUCKETS = data.income_buckets;
       OUTFLOW_BUCKETS = data.outflow_buckets;
-      const tbody = document.querySelector('#queue tbody');
-      tbody.innerHTML = '';
-      for (const item of data.items) tbody.appendChild(rowFor(item));
-      document.querySelector('#queue').hidden = data.items.length === 0;
-      document.querySelector('#status').textContent =
-        data.items.length ? `${data.items.length} to review` : 'Nothing to review 🎉';
+      LABELS = data.bucket_labels || {};
+      const list = document.querySelector('#queue');
+      list.innerHTML = '';
+      for (const item of data.items) list.appendChild(itemFor(item));
+      refreshCount();
     }
 
-    function rowFor(item) {
-      const tr = document.createElement('tr');
-      const select = document.createElement('select');
+    function el(tag, className, textContent) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (textContent !== undefined) node.textContent = textContent;
+      return node;
+    }
+
+    function itemFor(item) {
+      const li = el('li', 'item');
+      li.dataset.id = item.id;
+
+      // Top: what it is, and how much.
+      const head = el('div', 'item-head');
+      const what = el('div', 'item-what');
+      what.append(el('div', 'item-desc', item.description));
+      const meta = el('div', 'item-meta');
+      meta.append(el('span', '', item.date), el('span', '', item.account));
+      if (item.category_hint) meta.append(el('span', 'hint', item.category_hint));
+      what.append(meta);
+      const amount = el('div', 'item-amount mono ' + (item.kind === 'income' ? 'pos' : 'neg'),
+                        item.amount);
+      head.append(what, amount);
+
+      // Bottom: the decision.
+      const controls = el('div', 'item-controls');
+      const select = el('select');
+      select.setAttribute('aria-label', 'Bucket');
       // Income rows get income buckets; outflow rows get outflow buckets.
       const buckets = item.kind === 'income' ? INCOME_BUCKETS : OUTFLOW_BUCKETS;
       for (const b of buckets) {
-        const opt = document.createElement('option');
-        opt.value = b; opt.textContent = b;
+        const opt = el('option', '', LABELS[b] || b);
+        opt.value = b;
         select.appendChild(opt);
       }
-      const remember = document.createElement('input');
-      remember.type = 'checkbox';
+
+      const remember = el('label', 'remember');
+      const box = el('input');
+      box.type = 'checkbox';
       // Editable match: pre-filled with the payee token, so "remember" learns a
       // rule that generalises across locations rather than the exact row.
-      const matchInput = document.createElement('input');
+      const matchInput = el('input');
       matchInput.type = 'text';
       matchInput.value = item.payee || '';
-      matchInput.size = 18;
-      matchInput.title = 'Learn this text → bucket (substring match)';
-      const btn = document.createElement('button');
-      btn.textContent = 'Save';
-      btn.onclick = () => save(item.id, select.value, remember.checked, matchInput.value, tr);
+      matchInput.title = 'Any description containing this text gets this bucket';
+      matchInput.disabled = true;
+      box.onchange = () => { matchInput.disabled = !box.checked; };
+      remember.append(box, el('span', '', 'Remember for'), matchInput);
 
-      const cells = [
-        item.date, item.account, item.description, item.category_hint || '',
-      ].map(text);
-      const amount = text(item.amount);
-      amount.style.textAlign = 'right';
-      const bucketCell = document.createElement('td');
-      bucketCell.append(select, ' remember ', remember, ' as ', matchInput);
-      const actionCell = document.createElement('td');
-      actionCell.appendChild(btn);
-      for (const c of cells) tr.appendChild(c);
-      tr.append(amount, bucketCell, actionCell);
-      return tr;
+      const btn = el('button', '', 'Save');
+      btn.onclick = () => save(item.id, select.value, box.checked, matchInput.value, btn);
+      controls.append(select, remember, btn);
+
+      li.append(head, controls);
+      return li;
     }
 
-    function text(value) {
-      const td = document.createElement('td');
-      td.style.padding = '0.35rem 0.5rem';
-      td.textContent = value;
-      return td;
-    }
-
-    async function save(id, bucket, remember, match, tr) {
+    async function save(id, bucket, remember, match, btn) {
+      btn.disabled = true;
       const res = await fetch(`/review/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ bucket, remember, match: remember ? match : null }),
       });
-      if (res.ok) { tr.remove(); refreshCount(); }
-      else { alert('Save failed: ' + res.status); }
+      if (!res.ok) { btn.disabled = false; alert('Save failed: ' + res.status); return; }
+      const body = await res.json();
+      // Drop this row, plus every other row the remembered rule just classified.
+      for (const gone of [id, ...(body.cleared || [])]) {
+        document.querySelector(`#queue li[data-id="${gone}"]`)?.remove();
+      }
+      if (body.remembered) {
+        const more = body.cleared.length;
+        showNote(`Remembered “${body.remembered}” → ${LABELS[body.bucket] || body.bucket}` +
+                 (more ? ` · cleared ${more} more` : ''));
+      }
+      refreshCount();
+    }
+
+    function showNote(message) {
+      const note = document.querySelector('#note');
+      note.textContent = message;
+      note.hidden = false;
     }
 
     function refreshCount() {
-      const left = document.querySelectorAll('#queue tbody tr').length;
+      const left = document.querySelectorAll('#queue li').length;
       document.querySelector('#status').textContent =
         left ? `${left} to review` : 'Nothing to review 🎉';
-      if (!left) document.querySelector('#queue').hidden = true;
+      document.querySelector('#queue').hidden = left === 0;
     }
 
     load();

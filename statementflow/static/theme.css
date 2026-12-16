@@ -136,6 +136,45 @@ th, td { border-bottom: 1px solid rgba(0, 229, 255, 0.12); padding: 0.3rem 0.5re
 .scroll, .panel { overflow-x: auto; }
 .chart { min-width: 0; }
 
+/* --- review queue -------------------------------------------------------- */
+.review-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
+.note { color: var(--pos); font-size: 0.9rem; }
+.pos { color: var(--pos); }
+.neg { color: var(--neg); }
+
+.queue { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.item {
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.7rem 0.9rem;
+  display: grid;
+  gap: 0.6rem;
+}
+.item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.item-what { min-width: 0; }
+.item-desc { font-weight: 600; color: var(--heading); overflow-wrap: anywhere; }
+.item-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem;
+  margin-top: 0.2rem; color: var(--muted); font-size: 0.82rem;
+}
+.item-meta .hint {
+  border: 1px solid var(--border); border-radius: 999px;
+  padding: 0 0.5rem; color: var(--purple);
+}
+.item-amount { font-size: 1.1rem; white-space: nowrap; }
+.item-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.item-controls select { min-width: 11rem; }
+.item-controls button { margin-left: auto; }
+.remember {
+  display: flex; align-items: center; gap: 0.45rem;
+  color: var(--muted); font-size: 0.88rem; cursor: pointer;
+  flex: 1 1 18rem;
+}
+.remember input[type="text"] { flex: 1 1 8rem; min-width: 0; }
+.remember input:disabled { opacity: 0.45; }
+button:disabled { opacity: 0.5; cursor: default; box-shadow: none; }
+
 /* --- mobile ----------------------------------------------------------- */
 @media (max-width: 640px) {
   main { margin: 0.5rem auto; padding: 0 0.7rem; }
@@ -147,6 +186,9 @@ th, td { border-bottom: 1px solid rgba(0, 229, 255, 0.12); padding: 0.3rem 0.5re
      frame scroll horizontally on a narrow screen. */
   #charts { overflow-x: auto; }
   .chart { min-width: 560px; }
+  /* Review cards: bucket and save get full-width rows. */
+  .item-controls select { flex: 1 1 100%; }
+  .item-controls button { flex: 1 1 100%; margin-left: 0; }
   /* Bigger tap targets. */
   input, select, button { padding: 0.45rem 0.55rem; }
 }

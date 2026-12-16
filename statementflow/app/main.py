@@ -342,9 +342,15 @@ def get_review(
                 "category_hint": row["category_hint"],
             }
         )
+    labels = {cid: c.label for cid, c in config.categories.items()}
     return {
         "outflow_buckets": sorted(config.outflow_buckets()),
         "income_buckets": sorted(config.income_buckets()),
+        # Display names for the bucket ids; structural ones get a title-case name.
+        "bucket_labels": {
+            b: labels.get(b, b.title())
+            for b in config.outflow_buckets() | config.income_buckets()
+        },
         "items": items,
     }
 
@@ -371,7 +377,8 @@ def post_review(
     "Remember" appends a rule to ``rules.learned.yaml`` (never hand-authored
     ``rules.yaml``), keyed on the payee token (or an explicit ``match``), so
     future imports of the *same payee* -- not just the identical row --
-    auto-classify.
+    auto-classify. The rule is applied at once too: ``cleared`` lists the other
+    queued rows it classified.
     """
     bucket = decision.bucket.strip().lower()
 
@@ -394,6 +401,7 @@ def post_review(
             detail=f"bucket {decision.bucket!r} is not valid for this transaction",
         )
 
+    queued_before = {r["id"] for r in review_queue(conn)}
     set_reviewed_category(conn, txn_id=txn_id, category=bucket)
     conn.commit()
 
@@ -403,4 +411,17 @@ def post_review(
         if match:
             remember_payee(settings.config_dir, match=match, bucket=bucket)
             learned = match.strip().upper()
-    return {"id": txn_id, "bucket": bucket, "remembered": learned}
+            # Apply the new rule now, so every other queued row it matches leaves
+            # the queue straight away instead of waiting for the next upload. The
+            # ruleset is reloaded because the learned file was just rewritten.
+            classify_stored(
+                conn,
+                ruleset=load_ruleset(
+                    settings.config_dir, valid_buckets=config.assignable_buckets()
+                ),
+                outflow_buckets=config.outflow_buckets(),
+                income_buckets=config.income_buckets(),
+            )
+    # Rows that left the queue besides this one, so the page can drop them too.
+    cleared = sorted(queued_before - {r["id"] for r in review_queue(conn)} - {txn_id})
+    return {"id": txn_id, "bucket": bucket, "remembered": learned, "cleared": cleared}
