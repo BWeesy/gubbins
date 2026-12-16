@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """FastAPI application entry point.
 
-Security model (brief §6, §10): there are no passwords. The app binds
+Security model (brief Â§6, Â§10): there are no passwords. The app binds
 ``127.0.0.1`` only, and ``tailscale serve`` terminates TLS and injects the
 caller's identity as the ``Tailscale-User-Login`` header. That header is trusted
 **only** because ``tailscale serve`` is the sole ingress -- nothing else can
@@ -9,7 +9,7 @@ reach the localhost port to spoof it. Never bind a non-loopback interface, or
 the trust assumption breaks.
 
 The uploader's identity is recorded for audit only; transaction ownership is
-derived from the account's configured owners, never the uploader (brief §2.4).
+derived from the account's configured owners, never the uploader (brief Â§2.4).
 
 Run it (bind loopback only):
 
@@ -34,12 +34,17 @@ from pydantic import BaseModel
 from . import __version__
 from .classify import classify_stored
 from .config import Config, config_dir, load_config
-from .db import connect, init_db, review_queue, set_reviewed_category
+from .db import (
+    connect, count_matching, init_db, review_queue, set_reviewed_category,
+    unreview_matching,
+)
 from .flows import data_date_range, flows_for_range, transactions_for
 from .ingest import ingest_statement
 from .money import format_pence
 from .profiles import load_profile
-from .rules import RuleSet, load_ruleset, remember_payee
+from .rules import (
+    RuleSet, forget_learned, learned_rules, load_ruleset, remember_payee, update_learned,
+)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -63,7 +68,7 @@ class Settings:
     # a direct curl cannot). Off for local dev / tests; on in production.
     require_identity: bool = False
     # Where uploaded statements are retained so an import can be re-run after a
-    # profile fix (brief §10). Defaults alongside the DB.
+    # profile fix (brief Â§10). Defaults alongside the DB.
     raw_dir: Path | None = None
 
 
@@ -322,7 +327,7 @@ def get_review(
     config: Config = Depends(get_config),
     _user: str | None = Depends(require_identity),
 ) -> dict:
-    """The queue of transactions still needing a human bucket (brief §8)."""
+    """The queue of transactions still needing a human bucket (brief Â§8)."""
     items = []
     for row in review_queue(conn):
         account = config.accounts.get(row["account_id"])
@@ -342,11 +347,28 @@ def get_review(
                 "category_hint": row["category_hint"],
             }
         )
+    labels = {cid: c.label for cid, c in config.categories.items()}
     return {
         "outflow_buckets": sorted(config.outflow_buckets()),
         "income_buckets": sorted(config.income_buckets()),
+        # Display names for the bucket ids; structural ones get a title-case name.
+        "bucket_labels": {
+            b: labels.get(b, b.title())
+            for b in config.outflow_buckets() | config.income_buckets()
+        },
         "items": items,
     }
+
+
+def _reclassify(conn, settings: Settings, config: Config) -> int:
+    """Re-run classification with the rules as they are on disk now (reloaded,
+    because the caller has usually just rewritten the learned file)."""
+    return classify_stored(
+        conn,
+        ruleset=load_ruleset(settings.config_dir, valid_buckets=config.assignable_buckets()),
+        outflow_buckets=config.outflow_buckets(),
+        income_buckets=config.income_buckets(),
+    )
 
 
 class ReviewDecision(BaseModel):
@@ -371,7 +393,8 @@ def post_review(
     "Remember" appends a rule to ``rules.learned.yaml`` (never hand-authored
     ``rules.yaml``), keyed on the payee token (or an explicit ``match``), so
     future imports of the *same payee* -- not just the identical row --
-    auto-classify.
+    auto-classify. The rule is applied at once too: ``cleared`` lists the other
+    queued rows it classified.
     """
     bucket = decision.bucket.strip().lower()
 
@@ -394,6 +417,7 @@ def post_review(
             detail=f"bucket {decision.bucket!r} is not valid for this transaction",
         )
 
+    queued_before = {r["id"] for r in review_queue(conn)}
     set_reviewed_category(conn, txn_id=txn_id, category=bucket)
     conn.commit()
 
@@ -403,4 +427,94 @@ def post_review(
         if match:
             remember_payee(settings.config_dir, match=match, bucket=bucket)
             learned = match.strip().upper()
-    return {"id": txn_id, "bucket": bucket, "remembered": learned}
+            # Apply the new rule now, so every other queued row it matches leaves
+            # the queue straight away instead of waiting for the next upload.
+            _reclassify(conn, settings, config)
+    # Rows that left the queue besides this one, so the page can drop them too.
+    cleared = sorted(queued_before - {r["id"] for r in review_queue(conn)} - {txn_id})
+    return {"id": txn_id, "bucket": bucket, "remembered": learned, "cleared": cleared}
+
+
+# --- remembered (learned) rules -----------------------------------------
+
+def _bucket_options(config: Config) -> list[dict]:
+    """Every assignable bucket with its label and kind, outflow first."""
+    labels = {cid: c.label for cid, c in config.categories.items()}
+    return [
+        {"id": b, "label": labels.get(b, b.title()), "kind": kind}
+        for kind, ids in (("outflow", config.outflow_buckets()),
+                          ("income", config.income_buckets()))
+        for b in sorted(ids)
+    ]
+
+
+@app.get("/rules/learned")
+def get_learned_rules(
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """What "remember" has learned, with how many transactions each rule's
+    text and bucket currently cover, so a mistaken rule can be spotted."""
+    return {
+        "buckets": _bucket_options(config),
+        "rules": [
+            {
+                "match": rule.match,
+                "bucket": rule.bucket,
+                "transactions": count_matching(conn, match=rule.match, category=rule.bucket),
+            }
+            for rule in learned_rules(settings.config_dir)
+        ],
+    }
+
+
+class LearnedRuleEdit(BaseModel):
+    match: str  # the rule to change, as listed
+    new_match: str
+    bucket: str
+
+
+@app.put("/rules/learned")
+def put_learned_rule(
+    edit: LearnedRuleEdit,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Change a learned rule's text and/or bucket, then reclassify. Rows the old
+    rule covered -- including the reviewed row it was remembered from -- are
+    released to the engine, so they follow the corrected rule."""
+    bucket = edit.bucket.strip().lower()
+    if bucket not in config.assignable_buckets():
+        raise HTTPException(status_code=422, detail=f"unknown bucket {edit.bucket!r}")
+    if not edit.new_match.strip():
+        raise HTTPException(status_code=422, detail="match text is empty")
+    before = update_learned(
+        settings.config_dir, match=edit.match, new_match=edit.new_match, bucket=bucket
+    )
+    if before is None:
+        raise HTTPException(status_code=404, detail="no such learned rule")
+    unreview_matching(conn, match=before.match, category=before.bucket)
+    _reclassify(conn, settings, config)
+    return get_learned_rules(conn, config, settings, _user)
+
+
+@app.delete("/rules/learned")
+def delete_learned_rule(
+    match: str,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Forget a learned rule, then reclassify: the rows it covered (including
+    the one it was remembered from) go back to the review queue."""
+    removed = forget_learned(settings.config_dir, match=match)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="no such learned rule")
+    unreview_matching(conn, match=removed.match, category=removed.bucket)
+    _reclassify(conn, settings, config)
+    return get_learned_rules(conn, config, settings, _user)

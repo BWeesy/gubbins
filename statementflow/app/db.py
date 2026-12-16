@@ -183,6 +183,29 @@ def review_queue(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def count_matching(conn: sqlite3.Connection, *, match: str, category: str) -> int:
+    """How many transactions in ``category`` have ``match`` (normalised) in
+    their description -- i.e. what a rule mapping match -> category now covers."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM transactions "
+        "WHERE category = ? AND instr(description_norm, ?) > 0",
+        (category, match),
+    ).fetchone()[0]
+
+
+def unreview_matching(conn: sqlite3.Connection, *, match: str, category: str) -> int:
+    """Hand reviewed rows in ``category`` whose description contains ``match``
+    back to the engine. Used when a learned rule is changed or removed, so the
+    row it was remembered from moves with it instead of keeping a mistaken
+    bucket. Returns how many rows were released."""
+    cur = conn.execute(
+        "UPDATE transactions SET reviewed = 0 "
+        "WHERE reviewed = 1 AND category = ? AND instr(description_norm, ?) > 0",
+        (category, match),
+    )
+    return cur.rowcount
+
+
 def set_reviewed_category(
     conn: sqlite3.Connection, *, txn_id: int, category: str
 ) -> None:

@@ -134,6 +134,39 @@ def test_remember_learns_payee_token_not_full_description(client):
     assert resp.json()["remembered"] == "COFFEE BAR"
 
 
+def test_remember_clears_other_queued_rows_it_matches(client):
+    """Remembering a payee applies the rule straight away: the other queued rows
+    for that payee leave the queue (and are reported back so the page can drop
+    them), without waiting for the next upload."""
+    tc, _ = client
+    _upload(tc)
+    items = tc.get("/review").json()["items"]
+    coffees = [i for i in items if i["payee"] == "COFFEE BAR"]
+    assert len(coffees) == 2
+    first, second = coffees
+    resp = tc.post(f"/review/{first['id']}", json={"bucket": "other", "remember": True})
+    assert resp.json()["cleared"] == [second["id"]]
+    remaining = {i["id"] for i in tc.get("/review").json()["items"]}
+    assert remaining == {i["id"] for i in items} - {first["id"], second["id"]}
+
+
+def test_save_without_remember_clears_nothing_else(client):
+    tc, _ = client
+    _upload(tc)
+    items = tc.get("/review").json()["items"]
+    resp = tc.post(f"/review/{items[0]['id']}", json={"bucket": "other"})
+    assert resp.json()["cleared"] == []
+    assert len(tc.get("/review").json()["items"]) == len(items) - 1
+
+
+def test_review_carries_bucket_labels(client):
+    tc, _ = client
+    _upload(tc)
+    labels = tc.get("/review").json()["bucket_labels"]
+    assert labels["other"] == "Other" and labels["income"] == "Income"
+    assert set(labels) == {"bills", "investment", "other", "savings", "income"}
+
+
 def test_remember_accepts_an_explicit_match_override(client):
     tc, settings = client
     _upload(tc)
@@ -232,3 +265,66 @@ def test_identity_required_when_configured(secure_client):
 def test_healthz_open_without_identity(secure_client):
     tc, _ = secure_client
     assert tc.get("/healthz").status_code == 200
+
+
+def _remember_first_coffee(tc, bucket="other"):
+    coffee = next(i for i in tc.get("/review").json()["items"] if i["payee"] == "COFFEE BAR")
+    tc.post(f"/review/{coffee['id']}", json={"bucket": bucket, "remember": True})
+    return coffee
+
+
+def test_learned_rules_lists_rule_with_transaction_count(client):
+    tc, _ = client
+    _upload(tc)
+    _remember_first_coffee(tc)
+    body = tc.get("/rules/learned").json()
+    assert body["rules"] == [{"match": "COFFEE BAR", "bucket": "other", "transactions": 2}]
+    assert {"id": "income", "label": "Income", "kind": "income"} in body["buckets"]
+
+
+def test_changing_a_learned_rule_bucket_moves_its_rows_including_the_reviewed_one(client):
+    tc, settings = client
+    _upload(tc)
+    _remember_first_coffee(tc, bucket="other")  # the mistake
+    body = tc.put("/rules/learned",
+                  json={"match": "COFFEE BAR", "new_match": "COFFEE BAR", "bucket": "bills"}).json()
+    assert body["rules"] == [{"match": "COFFEE BAR", "bucket": "bills", "transactions": 2}]
+    conn = connect(settings.db_path)
+    cats = {r["category"] for r in conn.execute(
+        "SELECT category FROM transactions WHERE description_norm LIKE '%COFFEE BAR%'")}
+    assert cats == {"bills"}
+
+
+def test_deleting_a_learned_rule_returns_its_rows_to_the_queue(client):
+    tc, settings = client
+    _upload(tc)
+    before = len(tc.get("/review").json()["items"])
+    _remember_first_coffee(tc)
+    assert len(tc.get("/review").json()["items"]) == before - 2
+    body = tc.delete("/rules/learned", params={"match": "COFFEE BAR"}).json()
+    assert body["rules"] == []
+    assert len(tc.get("/review").json()["items"]) == before
+    assert "COFFEE BAR" not in (settings.config_dir / "rules.learned.yaml").read_text()
+
+
+def test_editing_a_learned_rule_text_merges_with_an_existing_one(client):
+    tc, _ = client
+    _upload(tc)
+    _remember_first_coffee(tc)
+    cafe = next(i for i in tc.get("/review").json()["items"] if i["payee"] == "FOREIGN CAFE")
+    tc.post(f"/review/{cafe['id']}", json={"bucket": "other", "remember": True})
+    body = tc.put("/rules/learned",
+                  json={"match": "FOREIGN CAFE", "new_match": "coffee bar", "bucket": "bills"}).json()
+    assert [r["match"] for r in body["rules"]] == ["COFFEE BAR"]
+    assert body["rules"][0]["bucket"] == "bills"
+
+
+def test_learned_rule_edits_reject_unknown_rule_or_bucket(client):
+    tc, _ = client
+    _upload(tc)
+    _remember_first_coffee(tc)
+    assert tc.put("/rules/learned", json={
+        "match": "NOPE", "new_match": "NOPE", "bucket": "bills"}).status_code == 404
+    assert tc.put("/rules/learned", json={
+        "match": "COFFEE BAR", "new_match": "COFFEE BAR", "bucket": "transfer"}).status_code == 422
+    assert tc.delete("/rules/learned", params={"match": "NOPE"}).status_code == 404
