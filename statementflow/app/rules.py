@@ -25,6 +25,7 @@ from pathlib import Path
 import yaml
 
 from .models import NON_ASSIGNABLE
+from .text import normalise_match
 
 RULES_FILE = "rules.yaml"
 LEARNED_RULES_FILE = "rules.learned.yaml"
@@ -100,7 +101,7 @@ def _load_rules_file(
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     rules = [
         Rule(
-            match=str(r["match"]).strip().upper(),
+            match=_norm(r["match"]),
             bucket=_parse_bucket(r["bucket"], valid_buckets),
             source=source,
         )
@@ -108,7 +109,7 @@ def _load_rules_file(
     ]
     dests = [
         KnownDestination(
-            match=str(d["match"]).strip().upper(), account_id=str(d["account_id"])
+            match=_norm(d["match"]), account_id=str(d["account_id"])
         )
         for d in data.get("known_destinations", [])
     ]
@@ -158,7 +159,9 @@ def _write_learned(directory: Path, data: dict) -> None:
 
 
 def _norm(match: str) -> str:
-    return str(match).strip().upper()
+    """Rule text as stored and compared: see ``text.normalise_match`` (ends are
+    kept, so a trailing space can mark the end of a word)."""
+    return normalise_match(match)
 
 
 def learned_rules(directory: Path) -> list[Rule]:
@@ -232,7 +235,7 @@ def validated(rules: list[Rule], valid_buckets: set[str]) -> list[Rule]:
     """Check every rule's bucket as the loader would (ValueError if not), and
     that no match text is empty."""
     for r in rules:
-        if not r.match:
+        if not r.match.strip():
             raise ValueError("a rule's match text is empty")
         _parse_bucket(r.bucket, valid_buckets)
     return rules

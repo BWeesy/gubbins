@@ -120,3 +120,30 @@ def test_hand_rule_beats_learned(tmp_path):
 
 def test_empty_ruleset_when_no_files(tmp_path):
     assert load_ruleset(tmp_path) == RuleSet(rules=(), known_destinations=())
+
+
+# --- rule text keeps its leading/trailing spaces ---------------------------
+
+def test_rule_text_keeps_edge_spaces_so_a_space_marks_a_word_end(tmp_path):
+    """Regression: rule text was trimmed, so "ESSO " became "ESSO" and matched
+    inside PROCESSOR. The edge spaces are now part of the rule."""
+    (tmp_path / RULES_FILE).write_text(yaml.safe_dump({"rules": [
+        {"match": "esso ", "bucket": "other"},
+    ]}))
+    rs = load_ruleset(tmp_path)
+    assert rs.rules[0].match == "ESSO "
+    assert rs.bucket_for("3445 01OCT25 CD , ESSO TOWNHOUSE , GLOSSOP GB") == "other"
+    assert rs.bucket_for("7772 01OCT25 , CARD PROCESSOR LTD , LONDON GB") is None
+
+
+def test_rule_text_collapses_inner_whitespace_like_descriptions(tmp_path):
+    remember_payee(tmp_path, match="coffee    bar ", bucket="other")
+    rs = load_ruleset(tmp_path)
+    assert rs.rules[0].match == "COFFEE BAR "
+    assert rs.bucket_for("COFFEE BAR LONDON GBR") == "other"
+
+
+def test_remembering_the_same_text_with_different_edge_spaces_is_two_rules(tmp_path):
+    remember_payee(tmp_path, match="ESSO", bucket="other")
+    remember_payee(tmp_path, match="ESSO ", bucket="bills")
+    assert [r.match for r in load_ruleset(tmp_path).rules] == ["ESSO", "ESSO "]

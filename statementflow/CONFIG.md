@@ -113,7 +113,11 @@ See `config/rules.example.yaml`.
 
 **Match semantics.** Each `match` is a **case-insensitive substring** tested
 against the transaction's normalised description (upper-cased, whitespace
-collapsed). **First match wins**, and hand-authored rules are always tried
+collapsed). The match text is normalised the same way (upper-cased,
+runs of whitespace collapsed to one space) **except that its ends are kept**: a
+leading or trailing space is part of the rule, so `"ESSO "` matches
+`ESSO TOWNHOUSE` but not `PROCESSOR`. Quote such a value in YAML (`match: "ESSO "`),
+since YAML trims unquoted scalars. **First match wins**, and hand-authored rules are always tried
 before learned ones, so a hand rule beats a later learned rule for the same
 payee. A debit that matches no rule is left **uncategorised** and surfaced in
 the review queue (it is treated as `other` for display in the Sankey). Only the
