@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
+from .analysis import export_transactions, payee_summary, preview_rules, rule_stats
+from .categories import CategoryError
+from .categories import add as add_category
+from .categories import listing as category_listing
+from .categories import relabel as relabel_category
+from .categories import remove as remove_category
 from .classify import classify_stored
 from .config import Config, config_dir, load_config
 from .db import (
@@ -43,7 +50,8 @@ from .ingest import ingest_statement
 from .money import format_pence
 from .profiles import load_profile
 from .rules import (
-    RuleSet, forget_learned, learned_rules, load_ruleset, remember_payee, update_learned,
+    RuleSet, forget_learned, learned_rules, load_ruleset, merge_learned, remember_payee,
+    update_learned, validated, write_learned_rules,
 )
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -518,3 +526,199 @@ def delete_learned_rule(
     unreview_matching(conn, match=removed.match, category=removed.bucket)
     _reclassify(conn, settings, config)
     return get_learned_rules(conn, config, settings, _user)
+
+# --- setting up classification --------------------------------------------
+#
+# Deterministic building blocks for categorising a household's data: read
+# everything, summarise by payee, manage categories, and preview-then-apply a
+# batch of rules. The preview and the apply share one engine run, so an apply
+# does exactly what its preview reported.
+
+def _category_error(exc: CategoryError) -> HTTPException:
+    detail = {"message": str(exc), "usage": exc.usage} if exc.usage else str(exc)
+    return HTTPException(status_code=exc.status, detail=detail)
+
+
+@app.get("/categories")
+def get_categories(
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Every bucket with its kind, where it is defined, and what uses it."""
+    return {"categories": category_listing(conn, config, settings.config_dir)}
+
+
+class NewCategory(BaseModel):
+    label: str
+    id: str | None = None  # default: derived from the label
+    kind: str = "outflow"
+
+
+@app.post("/categories", status_code=201)
+def post_category(
+    new: NewCategory,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Add a category (to categories.learned.yaml). Usable at once."""
+    cid = new.id if new.id is not None else re.sub(r"[^a-z0-9]+", "_", new.label.lower()).strip("_")
+    try:
+        added = add_category(settings.config_dir, config, cid=cid, label=new.label, kind=new.kind)
+    except CategoryError as exc:
+        raise _category_error(exc)
+    return {"id": added.id, "label": added.label, "kind": added.kind, "source": added.source}
+
+
+class CategoryLabel(BaseModel):
+    label: str
+
+
+@app.patch("/categories/{cid}")
+def patch_category(
+    cid: str,
+    change: CategoryLabel,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Rename a category's label. The id stays (rows and rules store it)."""
+    try:
+        relabel_category(settings.config_dir, config, cid.strip().lower(), change.label)
+    except CategoryError as exc:
+        raise _category_error(exc)
+    return get_categories(conn, load_config(settings.config_dir), settings, _user)
+
+
+@app.delete("/categories/{cid}")
+def delete_category(
+    cid: str,
+    reassign_to: str | None = None,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Remove an app-added category. 409 (with what uses it) while in use,
+    unless ``reassign_to`` moves its transactions and learned rules first."""
+    try:
+        moved = remove_category(conn, settings.config_dir, config, cid.strip().lower(), reassign_to)
+    except CategoryError as exc:
+        raise _category_error(exc)
+    config = load_config(settings.config_dir)
+    _reclassify(conn, settings, config)
+    return {"moved": moved, **get_categories(conn, config, settings, _user)}
+
+
+@app.get("/transactions/export")
+def get_transactions_export(
+    start: str | None = None,
+    end: str | None = None,
+    category: str | None = None,
+    account_id: str | None = None,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Every stored transaction, oldest first, optionally filtered by an
+    inclusive date range, a category or an account."""
+    if start and end:
+        _parse_range(start, end)
+    items = export_transactions(conn, config, start=start, end=end,
+                                category=category, account_id=account_id)
+    return {"count": len(items), "items": items}
+
+
+@app.get("/payees")
+def get_payees(
+    start: str | None = None,
+    end: str | None = None,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    ruleset: RuleSet = Depends(get_ruleset),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Transactions grouped by payee and direction, largest total first."""
+    if start and end:
+        _parse_range(start, end)
+    items = payee_summary(conn, config, ruleset, start=start, end=end)
+    return {"count": len(items), "items": items}
+
+
+@app.get("/rules")
+def get_rules(
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    ruleset: RuleSet = Depends(get_ruleset),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """All rules in the order they are tried (hand, then learned), each with how
+    many rows it decides and how many contain its text; plus known destinations."""
+    return {
+        "rules": rule_stats(conn, config, ruleset),
+        "known_destinations": [
+            {"match": d.match, "account_id": d.account_id} for d in ruleset.known_destinations
+        ],
+    }
+
+
+class RuleBucket(BaseModel):
+    match: str
+    bucket: str
+
+
+class LearnedRuleBatch(BaseModel):
+    upserts: list[RuleBucket] = []  # add, or change the bucket of an existing match
+    remove: list[str] = []  # learned matches to forget
+
+
+def _plan_batch(batch: LearnedRuleBatch, conn, config: Config, settings: Settings):
+    base = load_ruleset(settings.config_dir, valid_buckets=config.assignable_buckets())
+    current = [r for r in base.rules if r.source == "learned"]
+    known = {r.match for r in current}
+    missing = sorted({m.strip().upper() for m in batch.remove} - known)
+    if missing:
+        raise HTTPException(status_code=404, detail=f"no learned rule for: {', '.join(missing)}")
+    try:
+        learned = validated(
+            merge_learned(current, upserts=[(u.match, u.bucket) for u in batch.upserts],
+                          removals=batch.remove),
+            config.assignable_buckets(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return learned, preview_rules(conn, config, base, learned)
+
+
+@app.post("/rules/learned/preview")
+def preview_learned_rules(
+    batch: LearnedRuleBatch,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Dry run of a batch of learned-rule changes: every row whose category
+    would change (from -> to, and which rule), a from->to summary, the review
+    queue size before/after, and per-rule decides/contains. Writes nothing."""
+    return _plan_batch(batch, conn, config, settings)[1]
+
+
+@app.post("/rules/learned")
+def apply_learned_rules(
+    batch: LearnedRuleBatch,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Apply a batch of learned-rule changes and reclassify. Returns what the
+    preview of the same batch reports. Reviewed rows are never changed."""
+    learned, preview = _plan_batch(batch, conn, config, settings)
+    write_learned_rules(settings.config_dir, learned)
+    _reclassify(conn, settings, config)
+    return preview
