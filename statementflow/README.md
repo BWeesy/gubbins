@@ -42,6 +42,26 @@ cp config/rules.example.yaml    config/rules.yaml
 
 [CONFIG.md](CONFIG.md) is the normative reference — kept in lockstep with the code.
 
+## Setting up classification
+
+JSON endpoints for building categories and rules from real data, in a
+read → preview → apply loop. All sit behind the same identity check as the
+other data endpoints.
+
+| Endpoint | Does |
+|---|---|
+| `GET /transactions/export` | every transaction (`start`, `end`, `category`, `account_id` filters) |
+| `GET /payees` | rows grouped by payee and direction: count, total, buckets, deciding rule, examples |
+| `GET /categories` | every bucket with kind, source and usage counts |
+| `POST /categories` | add `{label, id?, kind?}` (to `categories.learned.yaml`) |
+| `PATCH /categories/{id}` | change a label |
+| `DELETE /categories/{id}` | remove an app-added category; `?reassign_to=` if in use |
+| `GET /rules` | hand + learned rules in match order, with `decides` / `contains` counts |
+| `POST /rules/learned/preview` | dry run of `{upserts: [{match, bucket}], remove: [match]}`: every row that would change |
+| `POST /rules/learned` | apply the same batch; returns exactly what the preview reported |
+
+Rows a person has reviewed are never changed by rules.
+
 ## Development
 
 Everything runs through [uv](https://docs.astral.sh/uv/); dependencies are

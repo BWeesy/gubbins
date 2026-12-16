@@ -5,7 +5,9 @@ These are config, not DB rows (brief §6). Real config is private and gitignored
 only ``*.example.yaml`` templates are committed. The loader reads from
 ``APP_CONFIG_DIR`` (dev default ``./config``; under systemd
 ``/var/lib/statementflow/config``). Config is user intent -- the app never
-writes it back (the one exception, app-learned rules, lives in ``rules.py``).
+writes it back. The exceptions go to separate app-written files: learned rules
+(``rules.py``) and app-managed categories (``categories.py``, merged over
+categories.yaml here).
 
 Classification rules load separately (``rules.py``) so the app-written learned
 rules never sit next to hand-authored config.
@@ -70,15 +72,23 @@ class Account:
 @dataclass(frozen=True, slots=True)
 class CategoryDef:
     """A user-configured bucket. ``kind`` is 'outflow' (spending: mortgage,
-    energy, ...) or 'income' (salary, refund, ...)."""
+    energy, ...) or 'income' (salary, refund, ...). ``source`` is where it is
+    defined: 'hand' (categories.yaml), 'default' (no categories.yaml) or 'app'
+    (categories.learned.yaml)."""
 
     id: str
     label: str
     kind: str = "outflow"
+    source: str = field(default="hand", compare=False)
 
 
 def _default_categories() -> dict[str, CategoryDef]:
-    return {cid: CategoryDef(cid, label) for cid, label in _DEFAULT_CATEGORIES}
+    return {cid: CategoryDef(cid, label, source="default") for cid, label in _DEFAULT_CATEGORIES}
+
+
+#: App-written categories: additions, and label overrides for hand-authored
+#: ones. Merged over categories.yaml, which the app never writes.
+LEARNED_CATEGORIES_FILE = "categories.learned.yaml"
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,26 +155,52 @@ def _load_yaml(path: Path) -> dict:
     return data
 
 
+def check_category(
+    cid: str, kind: str, existing: dict[str, CategoryDef]
+) -> tuple[str, str]:
+    """Normalise and validate a new category's id and kind against the ones
+    already defined. Raises ValueError with a readable message. Shared by the
+    loader and the app's POST /categories, so the app can never write a file
+    the loader would reject."""
+    cid = str(cid).strip().lower()
+    if not cid:
+        raise ValueError("category id is empty")
+    if cid in _RESERVED_CATEGORY_IDS:
+        raise ValueError(f"category id {cid!r} is reserved (structural)")
+    if cid in existing:
+        raise ValueError(f"duplicate category id: {cid!r}")
+    kind = str(kind).strip().lower()
+    if kind not in ("income", "outflow"):
+        raise ValueError(f"category {cid!r}: kind must be income or outflow")
+    return cid, kind
+
+
 def _load_categories(directory: Path) -> dict[str, CategoryDef]:
-    """Load the configurable outflow buckets from ``categories.yaml``. Absent ->
-    the default savings/bills/investment. A configured id may not shadow a
-    structural category (income/transfer/other/uncategorised)."""
+    """Load the configurable buckets from ``categories.yaml`` (absent -> the
+    default savings/bills/investment), then merge ``categories.learned.yaml``
+    over it: app-added categories, and label overrides for hand-authored ones.
+    A configured id may not shadow a structural category
+    (income/transfer/other/uncategorised)."""
     path = directory / "categories.yaml"
     if not path.exists():
-        return _default_categories()
-    categories: dict[str, CategoryDef] = {}
-    for entry in _load_yaml(path).get("categories", []):
-        cid = str(entry["id"]).strip().lower()
-        if cid in _RESERVED_CATEGORY_IDS:
-            raise ValueError(f"category id {cid!r} is reserved (structural)")
-        if cid in categories:
-            raise ValueError(f"duplicate category id: {cid!r}")
-        kind = str(entry.get("kind", "outflow")).strip().lower()
-        if kind not in ("income", "outflow"):
-            raise ValueError(f"category {cid!r}: kind must be income or outflow")
-        categories[cid] = CategoryDef(cid, str(entry.get("label", cid)), kind)
-    if not categories:
-        raise ValueError("categories.yaml defines no categories")
+        categories = _default_categories()
+    else:
+        categories = {}
+        for entry in _load_yaml(path).get("categories", []):
+            cid, kind = check_category(entry["id"], entry.get("kind", "outflow"), categories)
+            categories[cid] = CategoryDef(cid, str(entry.get("label", cid)), kind)
+        if not categories:
+            raise ValueError("categories.yaml defines no categories")
+
+    learned = _load_yaml(directory / LEARNED_CATEGORIES_FILE)
+    for cid, label in (learned.get("labels") or {}).items():
+        cid = str(cid).strip().lower()
+        if cid in categories:  # an override for a since-removed id is ignored
+            c = categories[cid]
+            categories[cid] = CategoryDef(cid, str(label), c.kind, c.source)
+    for entry in learned.get("categories") or []:
+        cid, kind = check_category(entry["id"], entry.get("kind", "outflow"), categories)
+        categories[cid] = CategoryDef(cid, str(entry.get("label", cid)), kind, "app")
     return categories
 
 
