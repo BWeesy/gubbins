@@ -52,6 +52,9 @@ other data endpoints.
 |---|---|
 | `GET /transactions/export` | every transaction (`start`, `end`, `category`, `account_id` filters) |
 | `GET /payees` | rows grouped by payee and direction: count, total, buckets, deciding rule, examples |
+| `GET /accounts` | every account with owners, source and usage; `GET /accounts/options` lists banks and users |
+| `POST /accounts` | add `{label, bank, owners, id?, opening_balance?, as_of?}` (to `accounts.learned.yaml`) |
+| `PATCH /accounts/{id}` / `DELETE /accounts/{id}` | change, or remove an unused, app-added account |
 | `GET /categories` | every bucket with kind, source and usage counts |
 | `POST /categories` | add `{label, id?, kind?}` (to `categories.learned.yaml`) |
 | `PATCH /categories/{id}` | change a label |

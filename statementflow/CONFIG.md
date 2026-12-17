@@ -18,6 +18,7 @@ Configuration is split into **public** and **private**:
 | `config/rules.yaml`           | private    | hand-authored classification rules        |
 | `config/rules.learned.yaml`   | private    | app-written learned rules (never by hand) |
 | `config/categories.learned.yaml` | private | app-written categories and labels (never by hand) |
+| `config/accounts.learned.yaml` | private | accounts added on the Accounts page (never by hand) |
 
 Only the `*.example.yaml` templates for the private files are committed. The
 real files are gitignored.
@@ -63,6 +64,19 @@ sink *categories*, not accounts, and are never listed here. Per account:
   brief). Running balances are reconstructed from it by cumulative signed sum.
 
 See `config/accounts.example.yaml`.
+
+### `accounts.learned.yaml` (app-written)
+
+Accounts added on the **Accounts** page (`/static/accounts.html`, or
+`POST /accounts`) are saved here, with the same fields, and read after
+`accounts.yaml`. They pass the same checks: known owners, no duplicate id, and a
+bank with a profile in `profiles/`. The app can change or remove only the
+accounts it added, and removes one only while it has no transactions and no
+known destination points at it. `accounts.yaml` is never written.
+
+Adding a savings account as an account is allowed: its statements then pair with
+the current account, so payments into it (and any money it sends back) become
+transfers rather than counting as Savings.
 
 ## `categories.yaml`
 

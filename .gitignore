@@ -238,9 +238,10 @@ glowbridge/notes/
 # Real config: only the *.example.yaml templates are committed.
 statementflow/config/*.yaml
 !statementflow/config/*.example.yaml
-# App-written learned rules and categories mirror real payees -> keep them private.
+# App-written learned rules, categories and accounts mirror real data -> keep them private.
 statementflow/**/rules.learned.yaml
 statementflow/**/categories.learned.yaml
+statementflow/**/accounts.learned.yaml
 # Runtime state: the DB, uploaded statements, retained raw statements (kept
 # locally so imports can be re-run), and any anonymised export used to
 # confirm a profile.

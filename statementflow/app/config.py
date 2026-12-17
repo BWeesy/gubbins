@@ -61,6 +61,8 @@ class Account:
     owners: tuple[str, ...]
     opening_balance: int | None = None  # minor units (pence), balance anchor
     as_of: dt.date | None = None
+    # 'hand' (accounts.yaml) or 'app' (accounts.learned.yaml, added in the app).
+    source: str = field(default="hand", compare=False)
 
     @property
     def owner(self) -> str:
@@ -89,6 +91,10 @@ def _default_categories() -> dict[str, CategoryDef]:
 #: App-written categories: additions, and label overrides for hand-authored
 #: ones. Merged over categories.yaml, which the app never writes.
 LEARNED_CATEGORIES_FILE = "categories.learned.yaml"
+
+#: App-written accounts, loaded after accounts.yaml (which the app never
+#: writes) and validated by the same checks.
+LEARNED_ACCOUNTS_FILE = "accounts.learned.yaml"
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +210,46 @@ def _load_categories(directory: Path) -> dict[str, CategoryDef]:
     return categories
 
 
+def parse_account(
+    entry: dict, users: dict[str, User], existing: dict[str, Account], source: str = "hand"
+) -> Account:
+    """Validate one account entry against the known users and the accounts
+    already defined. Raises ValueError with a readable message. Shared by the
+    loader and the app's POST /accounts, so the app can never write a file the
+    loader would reject."""
+    aid = str(entry.get("id") or "").strip()
+    if not aid:
+        raise ValueError("account id is empty")
+    owners = tuple(str(o) for o in entry.get("owners") or ())
+    if not owners:
+        raise ValueError(f"account {aid!r} has no owners")
+    for owner_id in owners:
+        if owner_id not in users:
+            raise ValueError(f"account {aid!r} owner {owner_id!r} is not a known user")
+    if len(set(owners)) != len(owners):
+        raise ValueError(f"account {aid!r} lists an owner twice")
+    as_of = entry.get("as_of")
+    if as_of is not None and not isinstance(as_of, dt.date):
+        raise ValueError(f"account {aid!r}: as_of must be a date")
+    opening = entry.get("opening_balance")
+    if opening is not None and (isinstance(opening, bool) or not isinstance(opening, int)):
+        raise ValueError(f"account {aid!r}: opening_balance must be whole pence")
+    bank = str(entry.get("bank") or "").strip()
+    if not bank:
+        raise ValueError(f"account {aid!r} has no bank")
+    if aid in existing:
+        raise ValueError(f"duplicate account id: {aid!r}")
+    return Account(
+        id=aid,
+        label=str(entry.get("label") or aid),
+        bank=bank,
+        owners=owners,
+        opening_balance=opening,
+        as_of=as_of,
+        source=source,
+    )
+
+
 def load_config(directory: Path | None = None) -> Config:
     """Load and validate users and accounts.
 
@@ -231,31 +277,11 @@ def load_config(directory: Path | None = None) -> Config:
             raise ValueError(f"duplicate user id: {user.id!r}")
         users[user.id] = user
 
-    accounts_raw = _load_yaml(directory / "accounts.yaml").get("accounts", [])
     accounts: dict[str, Account] = {}
-    for entry in accounts_raw:
-        owners = tuple(str(o) for o in entry["owners"])
-        if not owners:
-            raise ValueError(f"account {entry.get('id')!r} has no owners")
-        for owner_id in owners:
-            if owner_id not in users:
-                raise ValueError(
-                    f"account {entry['id']!r} owner {owner_id!r} is not a known user"
-                )
-        as_of = entry.get("as_of")
-        if as_of is not None and not isinstance(as_of, dt.date):
-            raise ValueError(f"account {entry['id']!r}: as_of must be a date")
-        account = Account(
-            id=str(entry["id"]),
-            label=str(entry["label"]),
-            bank=str(entry["bank"]),
-            owners=owners,
-            opening_balance=entry.get("opening_balance"),
-            as_of=as_of,
-        )
-        if account.id in accounts:
-            raise ValueError(f"duplicate account id: {account.id!r}")
-        accounts[account.id] = account
+    for name, source in (("accounts.yaml", "hand"), (LEARNED_ACCOUNTS_FILE, "app")):
+        for entry in _load_yaml(directory / name).get("accounts") or []:
+            account = parse_account(entry, users, accounts, source)
+            accounts[account.id] = account
 
     return Config(
         users=users, accounts=accounts, categories=_load_categories(directory)
