@@ -160,3 +160,77 @@ def test_arbitrary_range_spans_month_boundary(conn):
     assert {(e["source"], e["target"]): e["value"] for e in flows["edges"]} == {
         ("monzo", "bills"): 120.0
     }
+
+
+# --- transfers drawn net, so the diagram never has a loop --------------------
+
+def _transfer(conn, src, dst, pence):
+    _insert(conn, account=src, amount=-pence, category="transfer", counter=dst)
+    _insert(conn, account=dst, amount=pence, category="transfer", counter=src)
+
+
+def _three_accounts():
+    cfg = _config()
+    return Config(users=cfg.users, accounts={
+        **cfg.accounts, "saver": Account("saver", "Saver", "natwest", ("a",))})
+
+
+def _has_loop(edges):
+    from app.flows import _find_loop
+    return _find_loop({(e["source"], e["target"]): 1 for e in edges}) is not None
+
+
+def test_transfers_both_ways_are_drawn_as_one_net_edge(conn):
+    """Regression: over a long range money moves both ways between two accounts,
+    the diagram had a loop, and the Sankey refused to draw at all."""
+    _transfer(conn, "monzo", "joint", 5000)
+    _transfer(conn, "joint", "monzo", 2000)
+    conn.commit()
+    flows = flows_for_range(conn, _config(), *_MAY)
+    t = [e for e in flows["edges"] if e.get("net")]
+    assert [(e["source"], e["target"], e["value"]) for e in t] == [("monzo", "joint", 30.0)]
+    assert not _has_loop(flows["edges"])
+    # The summary still counts every transfer, both ways.
+    acc = flows["summary"]["by_account"]["monzo"]
+    assert (acc["transfers_out"], acc["transfers_in"]) == (5000, 2000)  # pence
+
+
+def test_equal_transfers_both_ways_cancel_out_of_the_drawing(conn):
+    _transfer(conn, "monzo", "joint", 4000)
+    _transfer(conn, "joint", "monzo", 4000)
+    conn.commit()
+    assert not [e for e in flows_for_range(conn, _config(), *_MAY)["edges"] if e.get("net")]
+
+
+def test_a_three_account_loop_is_cancelled_and_balances_are_kept(conn):
+    _transfer(conn, "monzo", "joint", 5000)
+    _transfer(conn, "joint", "saver", 3000)
+    _transfer(conn, "saver", "monzo", 1000)
+    conn.commit()
+    flows = flows_for_range(conn, _three_accounts(), *_MAY)
+    t = {(e["source"], e["target"]): e["value"] for e in flows["edges"] if e.get("net")}
+    assert t == {("monzo", "joint"): 40.0, ("joint", "saver"): 20.0}
+    assert not _has_loop(flows["edges"])
+    # Each account's transfers in minus out is the same as before netting.
+    for acc, want in {"monzo": -40.0, "joint": 20.0, "saver": 20.0}.items():
+        got = sum(v for (s, d), v in t.items() if d == acc) - sum(v for (s, d), v in t.items() if s == acc)
+        assert got == want
+
+
+def test_net_transfers_keeps_every_accounts_balance_on_random_graphs():
+    import random
+
+    from app.flows import _find_loop, net_transfers
+    rng = random.Random(7)
+    nodes = list("ABCDE")
+    for _ in range(200):
+        edges = {}
+        for _ in range(rng.randint(1, 12)):
+            a, b = rng.sample(nodes, 2)
+            edges[(a, b)] = edges.get((a, b), 0) + rng.randint(1, 500)
+        net = net_transfers(edges)
+        assert _find_loop(net) is None and all(v > 0 for v in net.values())
+        for n in nodes:
+            before = sum(v for (a, b), v in edges.items() if b == n) - sum(v for (a, b), v in edges.items() if a == n)
+            after = sum(v for (a, b), v in net.items() if b == n) - sum(v for (a, b), v in net.items() if a == n)
+            assert before == after

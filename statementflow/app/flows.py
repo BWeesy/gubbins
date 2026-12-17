@@ -21,7 +21,11 @@ on that node. Whole-diagram sanity check: transfers cancel, so
 
 Money stays in integer pence until the response is built; pounds are only for
 display. A transfer contributes exactly one edge (its debit leg); the credit leg
-is skipped so it is not double-counted. An uncategorised debit is shown as
+is skipped so it is not double-counted. Transfer edges are drawn NET: money that
+went round in a circle between accounts (A -> B and back, or A -> B -> C -> A)
+is cancelled out of the drawing, because a Sankey cannot draw a loop. Every
+account's net position is unchanged by this, and the per-account summary still
+counts every transfer in and out. An uncategorised debit is shown as
 ``other`` (the brief's default) while remaining in the review queue.
 """
 
@@ -151,8 +155,8 @@ def flows_for_range(
         for (src, acc), pence in income_edges.items():
             edges.append(_edge(src, acc, pence, account=acc))
     if show_transfers:
-        for (src, dst), pence in transfer_edges.items():
-            edges.append(_edge(src, dst, pence, account=src))
+        for (src, dst), pence in net_transfers(transfer_edges).items():
+            edges.append({**_edge(src, dst, pence, account=src), "net": True})
     if show_sinks:
         for (acc, sink), pence in account_sink.items():
             edges.append(_edge(acc, sink, pence, account=acc))
@@ -234,6 +238,61 @@ def _summary(
 
 
 _BLANK_SUMMARY = {"income": 0, "outflow": 0, "transfers_in": 0, "transfers_out": 0}
+
+
+def net_transfers(edges: dict[tuple[str, str], int]) -> dict[tuple[str, str], int]:
+    """Transfer edges with every loop cancelled, so they draw as a Sankey.
+
+    First each pair of accounts is netted (A -> B £50 and B -> A £20 become
+    A -> B £30). Then any longer loop left (A -> B -> C -> A) has its smallest
+    edge's amount taken off every edge around it, which removes that edge;
+    repeated until no loop remains. Taking the same amount off every edge of a
+    loop leaves each account's money in minus money out exactly as it was, so
+    the drawing still balances. Deterministic: loops are searched in sorted
+    order."""
+    net: dict[tuple[str, str], int] = {}
+    for (a, b), pence in edges.items():
+        if a == b or pence <= 0:
+            continue
+        back = net.pop((b, a), 0)
+        if back > pence:
+            net[(b, a)] = back - pence
+        elif pence > back:
+            net[(a, b)] = net.get((a, b), 0) + pence - back
+    while (loop := _find_loop(net)) is not None:
+        smallest = min(net[e] for e in loop)
+        for e in loop:
+            net[e] -= smallest
+            if net[e] == 0:
+                del net[e]
+    return net
+
+
+def _find_loop(edges: dict[tuple[str, str], int]) -> list[tuple[str, str]] | None:
+    """One directed loop in ``edges`` as its list of edges, or None."""
+    out: dict[str, list[str]] = defaultdict(list)
+    for a, b in sorted(edges):
+        out[a].append(b)
+    state: dict[str, int] = {}  # 1 = on the current path, 2 = done
+    path: list[str] = []
+
+    def visit(node: str) -> list[tuple[str, str]] | None:
+        state[node] = 1
+        path.append(node)
+        for nxt in out[node]:
+            if state.get(nxt) == 1:
+                cycle = path[path.index(nxt):] + [nxt]
+                return list(zip(cycle, cycle[1:]))
+            if nxt not in state and (found := visit(nxt)) is not None:
+                return found
+        state[node] = 2
+        path.pop()
+        return None
+
+    for start in sorted(out):
+        if start not in state and (found := visit(start)) is not None:
+            return found
+    return None
 
 
 def _edge(source: str, target: str, pence: int, *, account: str) -> dict:
