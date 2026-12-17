@@ -86,3 +86,13 @@ def test_sign_convention_must_be_exactly_one(tmp_path):
     )
     with pytest.raises(ValueError, match="exactly one sign convention"):
         load_profile("bad2", directory=tmp_path)
+
+
+def test_card_types_need_a_type_column(tmp_path):
+    base = (Path(__file__).resolve().parents[1] / "profiles" / "monzo.yaml").read_text()
+    (tmp_path / "x.yaml").write_text(base.replace('type_column: "Type"\n', ""))
+    with pytest.raises(ValueError, match="card_types needs type_column"):
+        load_profile("x", directory=tmp_path)
+    (tmp_path / "y.yaml").write_text(base.replace('card_types: ["Card payment"]', 'card_types: "Card payment"'))
+    with pytest.raises(ValueError, match="list of strings"):
+        load_profile("y", directory=tmp_path)

@@ -6,7 +6,8 @@ transaction, so it runs as a first pass over all in-ecosystem transactions;
 the remaining per-transaction steps then run in order:
 
   1. Paired with an own-account opposite leg (equal-and-opposite amount, dates
-     within the window, different in-ecosystem accounts) -> TRANSFER. Both legs
+     within the window, different in-ecosystem accounts, neither a card
+     payment) -> TRANSFER. Both legs
      collapse to one edge and each records the other's account as
      ``counter_account_id``.
   2. Else a debit to a known own destination -> TRANSFER (the opposite leg was
@@ -47,6 +48,9 @@ class EngineTxn:
     amount_signed: int
     description_norm: str
     posted_at: dt.datetime | None = None
+    # The bank marks it a card payment: a purchase, never one leg of a transfer
+    # between your own accounts, so it is never paired.
+    is_card: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,52 +70,50 @@ def _pair_transfers(
     """Match equal-and-opposite legs across different accounts.
 
     Returns a map of txn id -> counter account id for the legs that paired.
-    Greedy and deterministic: debits are considered oldest-first, and each is
-    matched to the nearest *timestamp* eligible unpaired credit, then nearest
-    date, then lowest id. Nearest-timestamp disambiguates when a genuine transfer
-    leg and an unrelated same-day payment share an amount: a transfer's opposite
-    leg carries the same second, so it wins over a payment minutes away.
+    Card payments never pair: an equal-and-opposite amount a day or two away is
+    a coincidence, not the other side of a transfer.
+
+    Deterministic, best match first across ALL candidates: every eligible
+    (debit, credit) pair is ranked by nearest timestamp, then nearest date, then
+    oldest debit and lowest ids, and accepted unless either leg is already
+    taken. Ranking globally (rather than letting each debit pick in date order)
+    means a pair posted the same second always wins: a debit with no time can't
+    take a credit that another account's same-second debit is the true leg of.
     """
     window_days = abs(window_days)
-    debits = sorted(
-        (t for t in txns if t.amount_signed < 0),
-        key=lambda t: (t.date, t.id),
-    )
     credits_by_amount: dict[int, list[EngineTxn]] = {}
     for t in txns:
-        if t.amount_signed > 0:
+        if t.amount_signed > 0 and not t.is_card:
             credits_by_amount.setdefault(t.amount_signed, []).append(t)
 
+    candidates = [
+        (_pair_sort_key(debit, credit), debit, credit)
+        for debit in txns
+        if debit.amount_signed < 0 and not debit.is_card
+        for credit in credits_by_amount.get(-debit.amount_signed, [])
+        if credit.account_id != debit.account_id
+        and abs((credit.date - debit.date).days) <= window_days
+    ]
+    candidates.sort(key=lambda c: c[0])
+
     paired: dict[int, str] = {}
-    used_credit_ids: set[int] = set()
-
-    for debit in debits:
-        candidates = [
-            c
-            for c in credits_by_amount.get(-debit.amount_signed, [])
-            if c.id not in used_credit_ids
-            and c.account_id != debit.account_id
-            and abs((c.date - debit.date).days) <= window_days
-        ]
-        if not candidates:
+    for _, debit, credit in candidates:
+        if debit.id in paired or credit.id in paired:
             continue
-        match = min(candidates, key=lambda c: _pair_sort_key(debit, c))
-        used_credit_ids.add(match.id)
-        paired[debit.id] = match.account_id
-        paired[match.id] = debit.account_id
-
+        paired[debit.id] = credit.account_id
+        paired[credit.id] = debit.account_id
     return paired
 
 
-def _pair_sort_key(debit: EngineTxn, credit: EngineTxn) -> tuple[int, int, int]:
-    """Rank a candidate credit for a debit: nearest timestamp, then nearest date,
-    then lowest id. Timestamp delta is a large sentinel when either leg lacks a
+def _pair_sort_key(debit: EngineTxn, credit: EngineTxn) -> tuple:
+    """Rank a candidate pair: nearest timestamp, then nearest date, then the
+    oldest debit, then lowest ids. Timestamp delta is a large sentinel when either leg lacks a
     time, so timed matches are preferred but untimed ones still pair by date."""
     if debit.posted_at is not None and credit.posted_at is not None:
         time_delta = abs(int((credit.posted_at - debit.posted_at).total_seconds()))
     else:
         time_delta = 10**12  # unknown time -> defer to date/id ordering
-    return (time_delta, abs((credit.date - debit.date).days), credit.id)
+    return (time_delta, abs((credit.date - debit.date).days), debit.date, debit.id, credit.id)
 
 
 def classify(

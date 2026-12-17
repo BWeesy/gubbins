@@ -33,3 +33,6 @@ signed_amount_column: "Value"
 balance_column: "Balance"
 description_column: "Description"
 category_hint_column: "Type"
+# A card payment is never one leg of a transfer between your own accounts.
+type_column: "Type"
+card_types: ["POS"]

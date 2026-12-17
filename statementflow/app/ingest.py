@@ -135,6 +135,8 @@ def ingest_statement(
             dedup_hash=dedup_hash(profile, account_id, row),
             category=Category.UNCATEGORISED.value,
             category_hint=row.category_hint,
+            tx_type=row.tx_type,
+            is_card=row.tx_type is not None and row.tx_type in profile.card_types,
         )
         inserted += int(new)
     conn.commit()

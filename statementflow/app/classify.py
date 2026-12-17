@@ -42,7 +42,7 @@ def plan_classification(
     decisions for every row a human has not reviewed. Lets a rule change be
     previewed with exactly the logic that will apply it."""
     rows = conn.execute(
-        "SELECT id, account_id, date, tx_time, amount_signed, description_norm "
+        "SELECT id, account_id, date, tx_time, amount_signed, description_norm, is_card "
         "FROM transactions"
     ).fetchall()
     txns = [
@@ -53,6 +53,7 @@ def plan_classification(
             amount_signed=row["amount_signed"],
             description_norm=row["description_norm"],
             posted_at=_posted_at(row["date"], row["tx_time"]),
+            is_card=bool(row["is_card"]),
         )
         for row in rows
     ]

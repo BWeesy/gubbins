@@ -38,3 +38,6 @@ currency_column: "Currency"
 name_column: "Name"
 description_column: "Description"
 category_hint_column: "Category"
+# A card payment is never one leg of a transfer between your own accounts.
+type_column: "Type"
+card_types: ["Card payment"]
