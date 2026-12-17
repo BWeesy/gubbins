@@ -229,7 +229,8 @@
           backgroundColor: 'rgba(8,14,22,0.95)', borderColor: '#00e5ff', borderWidth: 1,
           textStyle: { color: TEXT },
           formatter: (p) => p.dataType === 'edge'
-            ? `${display[p.data.source]} → ${display[p.data.target]}<br>£${p.data.value.toFixed(2)}`
+            ? `${display[p.data.source]} → ${display[p.data.target]}<br>£${p.data.value.toFixed(2)}` +
+              (p.data.net ? '<br><i style="color:#8aa">net of transfers back the other way</i>' : '')
             : display[p.name] + (drill.has(p.name) ? '<br><i style="color:#00e5ff">click to drill down</i>' : '') },
         series: [{
           type: 'sankey', emphasis: { focus: 'adjacency' }, nodeAlign: 'justify', draggable: false,
@@ -237,7 +238,7 @@
             const c = nodeColor(n);
             return { name: n.id, itemStyle: { color: c, borderColor: c, shadowColor: c, shadowBlur: 8 } };
           }),
-          links: data.edges.map(e => ({ source: e.source, target: e.target, value: e.value, lineStyle: linkColor(e) })),
+          links: data.edges.map(e => ({ source: e.source, target: e.target, value: e.value, net: !!e.net, lineStyle: linkColor(e) })),
           label: { formatter: (p) => display[p.name], fontSize: 11, color: TEXT,
                    textShadowColor: '#000', textShadowBlur: 3 },
           lineStyle: { opacity: 0.45 },
