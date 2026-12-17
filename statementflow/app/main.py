@@ -49,6 +49,7 @@ from .flows import data_date_range, flows_for_range, transactions_for
 from .ingest import ingest_statement
 from .money import format_pence
 from .profiles import load_profile
+from .text import normalise_match
 from .rules import (
     RuleSet, forget_learned, learned_rules, load_ruleset, merge_learned, remember_payee,
     update_learned, validated, write_learned_rules,
@@ -431,10 +432,11 @@ def post_review(
 
     learned = None
     if decision.remember:
-        match = (decision.match or "").strip() or row["payee_norm"] or row["description_norm"]
+        match = (decision.match if (decision.match or "").strip()
+                 else row["payee_norm"] or row["description_norm"])
         if match:
             remember_payee(settings.config_dir, match=match, bucket=bucket)
-            learned = match.strip().upper()
+            learned = normalise_match(match)
             # Apply the new rule now, so every other queued row it matches leaves
             # the queue straight away instead of waiting for the next upload.
             _reclassify(conn, settings, config)
@@ -680,7 +682,7 @@ def _plan_batch(batch: LearnedRuleBatch, conn, config: Config, settings: Setting
     base = load_ruleset(settings.config_dir, valid_buckets=config.assignable_buckets())
     current = [r for r in base.rules if r.source == "learned"]
     known = {r.match for r in current}
-    missing = sorted({m.strip().upper() for m in batch.remove} - known)
+    missing = sorted({normalise_match(m) for m in batch.remove} - known)
     if missing:
         raise HTTPException(status_code=404, detail=f"no learned rule for: {', '.join(missing)}")
     try:

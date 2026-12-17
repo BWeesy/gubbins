@@ -232,3 +232,26 @@ def test_batch_never_touches_reviewed_rows(client):
         "upserts": [{"match": "COFFEE BAR", "bucket": "groceries"}]}).json()
     assert coffee["id"] not in {c["id"] for c in out["changes"]}
     assert out["summary"] == {"uncategorised -> groceries": 1}
+
+
+def test_batch_rule_trailing_space_is_kept_and_respected(client):
+    """A trailing space survives the API and limits the match: "GBR " cannot
+    match "... LONDON GBR" (nothing follows GBR), while "GBR" does."""
+    tc, settings = client
+    spaced = tc.post("/rules/learned/preview", json={
+        "upserts": [{"match": "GBR ", "bucket": "bills"}]}).json()
+    assert spaced["rules"][0]["match"] == "GBR "
+    assert spaced["rules"][0]["contains"] == 0 and spaced["changes"] == []
+    bare = tc.post("/rules/learned/preview", json={
+        "upserts": [{"match": "GBR", "bucket": "bills"}]}).json()
+    assert bare["rules"][0]["decides"] > 0
+    tc.post("/rules/learned", json={"upserts": [{"match": "COFFEE BAR ", "bucket": "groceries"}]})
+    assert [r["match"] for r in tc.get("/rules").json()["rules"]
+            if r["source"] == "learned"] == ["COFFEE BAR "]
+    assert "'COFFEE BAR '" in (settings.config_dir / "rules.learned.yaml").read_text()
+
+
+def test_batch_rejects_whitespace_only_match(client):
+    tc, _ = client
+    assert tc.post("/rules/learned/preview", json={
+        "upserts": [{"match": "   ", "bucket": "bills"}]}).status_code == 422
