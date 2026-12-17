@@ -33,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
+from . import accounts as accounts_mod
 from .analysis import export_transactions, payee_summary, preview_rules, rule_stats
 from .categories import CategoryError
 from .categories import add as add_category
@@ -245,12 +246,108 @@ def get_range(
 
 @app.get("/accounts")
 def get_accounts(
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Configured accounts (hand and app-added), with owners and usage: the
+    upload page's picker and the Accounts page."""
+    return {"accounts": accounts_mod.listing(conn, config)}
+
+
+@app.get("/accounts/options")
+def get_account_options(
     config: Config = Depends(get_config), _user: str | None = Depends(require_identity)
 ) -> dict:
-    """Configured accounts, for the upload page's account picker."""
-    return {"accounts": [
-        {"id": a.id, "label": a.label, "bank": a.bank} for a in config.accounts.values()
-    ]}
+    """What a new account can choose from: the bank profiles, and the users
+    (from users.yaml) who can own it."""
+    return {
+        "banks": accounts_mod.banks(),
+        "users": [{"id": u.id, "name": u.name} for u in config.users.values()],
+    }
+
+
+class NewAccount(BaseModel):
+    label: str
+    bank: str
+    owners: list[str]
+    id: str | None = None  # default: derived from the label
+    opening_balance: int | None = None  # pence
+    as_of: str | None = None  # YYYY-MM-DD
+
+
+class AccountChange(BaseModel):
+    label: str | None = None
+    bank: str | None = None
+    owners: list[str] | None = None
+    opening_balance: int | None = None
+    as_of: str | None = None
+
+
+def _account_error(exc: accounts_mod.AccountError) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=str(exc))
+
+
+def _account_out(conn, settings: Settings, aid: str) -> dict:
+    fresh = load_config(settings.config_dir)
+    return next(a for a in accounts_mod.listing(conn, fresh) if a["id"] == aid)
+
+
+@app.post("/accounts", status_code=201)
+def post_account(
+    new: NewAccount,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Add an account (to accounts.learned.yaml). Statements can be uploaded to
+    it at once."""
+    fields = new.model_dump()
+    if not fields["id"]:
+        fields["id"] = re.sub(r"[^a-z0-9]+", "-", new.label.lower()).strip("-")
+    try:
+        added = accounts_mod.add(settings.config_dir, config, fields)
+    except accounts_mod.AccountError as exc:
+        raise _account_error(exc)
+    return _account_out(conn, settings, added.id)
+
+
+@app.patch("/accounts/{aid}")
+def patch_account(
+    aid: str,
+    change: AccountChange,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Change an app-added account. Only the fields sent change; send null to
+    clear the opening balance or its date. The id never changes."""
+    try:
+        accounts_mod.update(settings.config_dir, config, aid,
+                            change.model_dump(exclude_unset=True))
+    except accounts_mod.AccountError as exc:
+        raise _account_error(exc)
+    return _account_out(conn, settings, aid)
+
+
+@app.delete("/accounts/{aid}")
+def delete_account(
+    aid: str,
+    conn=Depends(get_conn),
+    config: Config = Depends(get_config),
+    settings: Settings = Depends(get_settings),
+    ruleset: RuleSet = Depends(get_ruleset),
+    _user: str | None = Depends(require_identity),
+) -> dict:
+    """Remove an app-added account with no transactions and nothing pointing at it."""
+    dests = [d.match for d in ruleset.known_destinations if d.account_id == aid]
+    try:
+        accounts_mod.remove(conn, settings.config_dir, config, aid, dests)
+    except accounts_mod.AccountError as exc:
+        raise _account_error(exc)
+    return {"removed": aid}
 
 
 def _parse_range(start: str, end: str) -> tuple[dt.date, dt.date]:

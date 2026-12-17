@@ -1,0 +1,189 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT
+  StatementFlow accounts: the accounts statements are uploaded to. Add one here
+  (saved to accounts.learned.yaml), or change or remove one added here. Accounts
+  in accounts.yaml are shown read-only. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StatementFlow — Accounts</title>
+  <link rel="stylesheet" href="/static/theme.css">
+  <style>
+    .owners { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; align-items: center; }
+    .owners label { white-space: nowrap; }
+    .field { display: flex; flex-direction: column; gap: 0.25rem; }
+    .field > span { color: var(--muted); font-size: 0.85rem; }
+    .form-grid { display: grid; gap: 0.7rem 1rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); align-items: end; }
+    .money { width: 9rem; }
+  </style>
+</head>
+<body>
+<main class="review">
+  <h1>Accounts</h1>
+  <p class="muted">
+    The accounts you upload statements to. Transfers between them pair up, so
+    money moving between your own accounts isn't counted as spending or income.
+    The bank decides how its CSV exports are read.
+  </p>
+
+  <div class="panel" style="margin: 1rem 0;">
+    <h2 style="margin-top:0;font-size:1.05rem;">Add an account</h2>
+    <div class="form-grid">
+      <label class="field"><span>Name</span><input id="new-label" type="text" placeholder="e.g. Regular Saver"></label>
+      <label class="field"><span>Bank</span><select id="new-bank"></select></label>
+      <div class="field"><span>Owners (two or more make it joint)</span><div id="new-owners" class="owners"></div></div>
+    </div>
+    <details style="margin-top:0.7rem;">
+      <summary class="muted">Opening balance (optional, for exports without a balance column)</summary>
+      <div class="form-grid" style="margin-top:0.5rem;">
+        <label class="field"><span>Balance (£)</span><input id="new-balance" class="money" type="number" step="0.01"></label>
+        <label class="field"><span>As of</span><input id="new-asof" type="date"></label>
+      </div>
+    </details>
+    <p style="margin:0.8rem 0 0;"><button id="add">Add account</button> <span id="add-result"></span></p>
+  </div>
+
+  <p class="review-bar">
+    <span id="status" class="muted">Loading…</span>
+    <span id="note" class="note" hidden></span>
+  </p>
+  <ul id="accounts" class="queue"></ul>
+
+  <p style="margin-top: 1rem;">
+    <a href="/static/upload.html">Upload statement →</a> · <a href="/">Back to the flow</a>
+  </p>
+
+  <script>
+    let BANKS = [], USERS = [];
+    const $ = (s) => document.querySelector(s);
+
+    function el(tag, className, textContent) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (textContent !== undefined) node.textContent = textContent;
+      return node;
+    }
+
+    function bankSelect(value) {
+      const sel = el('select');
+      sel.setAttribute('aria-label', 'Bank');
+      for (const b of BANKS) { const o = el('option', '', b); o.value = b; sel.append(o); }
+      if (value && !BANKS.includes(value)) { const o = el('option', '', value + ' (no profile)'); o.value = value; sel.prepend(o); }
+      if (value) sel.value = value;
+      return sel;
+    }
+
+    function ownerBoxes(container, selected) {
+      container.innerHTML = '';
+      for (const u of USERS) {
+        const lab = el('label');
+        const box = el('input'); box.type = 'checkbox'; box.value = u.id;
+        box.checked = selected.includes(u.id);
+        lab.append(box, ' ' + u.name);
+        container.append(lab);
+      }
+      if (!USERS.length) container.append(el('span', 'warn', 'No users in users.yaml'));
+      return () => [...container.querySelectorAll('input:checked')].map(b => b.value);
+    }
+
+    function pounds(pence) { return pence == null ? '' : (pence / 100).toFixed(2); }
+    function pence(text) { return text === '' ? null : Math.round(parseFloat(text) * 100); }
+    function nameOf(id) { return (USERS.find(u => u.id === id) || { name: id }).name; }
+
+    function meta(a) {
+      const span = a.transactions
+        ? `${a.transactions} transaction${a.transactions === 1 ? '' : 's'}, ${a.first} to ${a.last}`
+        : 'no transactions yet';
+      const who = a.owners.map(nameOf).join(' & ') + (a.owner === 'joint' ? ' (joint)' : '');
+      return `${a.bank} · ${who} · ${span}` + (a.source === 'hand' ? ' · defined in accounts.yaml' : '');
+    }
+
+    function accountFor(a) {
+      const li = el('li', 'item');
+      const head = el('div', 'item-head');
+      const what = el('div', 'item-what');
+      what.append(el('div', 'item-desc', a.label), el('div', 'item-meta', meta(a)));
+      head.append(what);
+      li.append(head);
+      if (a.source !== 'app') return li;
+
+      const controls = el('div', 'item-controls');
+      const label = el('input', 'grow'); label.type = 'text'; label.value = a.label;
+      label.setAttribute('aria-label', 'Name');
+      const bank = bankSelect(a.bank);
+      const owners = el('div', 'owners');
+      const chosen = ownerBoxes(owners, a.owners);
+      const bal = el('input', 'money'); bal.type = 'number'; bal.step = '0.01';
+      bal.value = pounds(a.opening_balance); bal.placeholder = 'Opening £';
+      bal.setAttribute('aria-label', 'Opening balance (£)');
+      const asof = el('input'); asof.type = 'date'; asof.value = a.as_of || '';
+      asof.setAttribute('aria-label', 'Opening balance as of');
+      const save = el('button', '', 'Save');
+      save.onclick = () => send('PATCH', `/accounts/${encodeURIComponent(a.id)}`, {
+        label: label.value, bank: bank.value, owners: chosen(),
+        opening_balance: pence(bal.value), as_of: asof.value || null,
+      }, `Saved “${label.value.trim()}”`);
+      const remove = el('button', 'danger', 'Remove');
+      remove.disabled = a.transactions > 0 || a.counterpart_of > 0;
+      remove.title = remove.disabled ? 'Has transactions, so it cannot be removed' : '';
+      remove.onclick = () => {
+        if (confirm(`Remove the account “${a.label}”?`))
+          send('DELETE', `/accounts/${encodeURIComponent(a.id)}`, null, `Removed “${a.label}”`);
+      };
+      controls.append(label, bank, owners, bal, asof, save, remove);
+      li.append(controls);
+      return li;
+    }
+
+    async function load() {
+      const accounts = (await (await fetch('/accounts')).json()).accounts;
+      const list = $('#accounts');
+      list.innerHTML = '';
+      for (const a of accounts) list.append(accountFor(a));
+      $('#status').textContent = accounts.length ? `${accounts.length} account${accounts.length === 1 ? '' : 's'}` : 'No accounts yet';
+    }
+
+    async function send(method, url, body, message) {
+      for (const b of document.querySelectorAll('button')) b.disabled = true;
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      for (const b of document.querySelectorAll('button')) b.disabled = false;
+      if (!res.ok) {
+        const detail = (await res.json().catch(() => ({}))).detail || res.status;
+        return { error: typeof detail === 'string' ? detail : JSON.stringify(detail) };
+      }
+      const note = $('#note'); note.textContent = message; note.hidden = false;
+      await load();
+      return {};
+    }
+
+    let newOwners = () => [];
+    async function init() {
+      const opts = await (await fetch('/accounts/options')).json();
+      BANKS = opts.banks; USERS = opts.users;
+      $('#new-bank').replaceWith(Object.assign(bankSelect(null), { id: 'new-bank' }));
+      newOwners = ownerBoxes($('#new-owners'), USERS.length === 1 ? [USERS[0].id] : []);
+      await load();
+    }
+
+    $('#add').onclick = async () => {
+      const label = $('#new-label').value.trim();
+      const out = $('#add-result');
+      const r = await send('POST', '/accounts', {
+        label, bank: $('#new-bank').value, owners: newOwners(),
+        opening_balance: pence($('#new-balance').value), as_of: $('#new-asof').value || null,
+      }, `Added “${label}” — you can upload its statements now`);
+      if (r.error) { out.className = 'warn'; out.textContent = r.error; return; }
+      out.textContent = '';
+      $('#new-label').value = ''; $('#new-balance').value = ''; $('#new-asof').value = '';
+    };
+
+    init();
+  </script>
+</main>
+</body>
+</html>
