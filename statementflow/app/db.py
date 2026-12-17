@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     dedup_hash        TEXT    NOT NULL,     -- hash(account_id, stable source id)
     category          TEXT    NOT NULL,
     category_hint     TEXT,                 -- the bank's own category, a rules hint (brief §7)
+    tx_type           TEXT,                 -- the bank's transaction type (profile.type_column)
+    is_card           INTEGER NOT NULL DEFAULT 0,  -- a card payment: never paired as a transfer
     counter_account_id TEXT,                -- set on both legs of a paired transfer
     reviewed          INTEGER NOT NULL DEFAULT 0
 );
@@ -80,9 +82,55 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring an existing database up to the current schema. Each step is
+    idempotent, so this runs on every start."""
+    cols = _columns(conn, "transactions")
+    if "tx_type" not in cols:
+        conn.execute("ALTER TABLE transactions ADD COLUMN tx_type TEXT")
+    if "is_card" not in cols:
+        conn.execute("ALTER TABLE transactions ADD COLUMN is_card INTEGER NOT NULL DEFAULT 0")
+        backfill_card_flags(conn)
+
+
+def backfill_card_flags(conn: sqlite3.Connection) -> int:
+    """For rows stored before ``tx_type`` existed: where a bank's type column is
+    also its category-hint column (NatWest), the type is already stored as the
+    hint, so fill ``tx_type`` and ``is_card`` from it. Other banks' rows fill in
+    when their statement is uploaded again (see ``insert_transaction_if_new``).
+    Returns the number of rows updated."""
+    from .profiles import PROFILES_DIR, load_profile
+
+    updated = 0
+    for name in {r["bank_profile"] for r in conn.execute("SELECT DISTINCT bank_profile FROM imports")}:
+        try:
+            profile = load_profile(name, PROFILES_DIR)
+        except (ValueError, OSError):
+            continue
+        if not profile.type_column or profile.type_column != profile.category_hint_column:
+            continue
+        cards = list(profile.card_types) or [""]
+        marks = ",".join("?" * len(cards))
+        cur = conn.execute(
+            "UPDATE transactions SET tx_type = category_hint, "
+            f"is_card = CASE WHEN category_hint IN ({marks}) THEN 1 ELSE 0 END "
+            "WHERE tx_type IS NULL AND import_id IN "
+            "(SELECT id FROM imports WHERE bank_profile = ?)",
+            (*cards, name),
+        )
+        updated += cur.rowcount
+    return updated
+
+
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create the schema if absent and stamp the schema version. Idempotent."""
+    """Create the schema if absent, migrate an older one, and stamp the schema
+    version. Idempotent."""
     conn.executescript(SCHEMA_SQL)
+    _migrate(conn)
     conn.execute(
         "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
         "ON CONFLICT(key) DO NOTHING",
@@ -128,27 +176,38 @@ def insert_transaction_if_new(
     dedup_hash: str,
     category: str,
     category_hint: str | None,
+    tx_type: str | None = None,
+    is_card: bool = False,
 ) -> bool:
     """Insert one transaction, or skip it if its `dedup_hash` already exists.
 
     Returns True if a row was inserted, False if it was a duplicate. The unique
     index on `dedup_hash` is what makes overlapping re-uploads idempotent
     (brief §6); `INSERT OR IGNORE` turns the conflict into a silent skip whose
-    outcome we read from `rowcount`.
+    outcome we read from `rowcount`. A duplicate stored before its type was
+    recorded gets the type now, so uploading a statement again fills it in.
     """
     cur = conn.execute(
         "INSERT OR IGNORE INTO transactions("
         "import_id, account_id, owner, date, tx_time, seq, amount_signed, "
         "balance_after, description_raw, description_norm, payee_norm, dedup_hash, "
-        "category, category_hint) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "category, category_hint, tx_type, is_card) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             import_id, account_id, owner, date, tx_time, seq, amount_signed,
             balance_after, description_raw, description_norm, payee_norm, dedup_hash,
-            category, category_hint,
+            category, category_hint, tx_type, int(is_card),
         ),
     )
-    return cur.rowcount == 1
+    if cur.rowcount == 1:
+        return True
+    if tx_type is not None:
+        conn.execute(
+            "UPDATE transactions SET tx_type = ?, is_card = ? "
+            "WHERE dedup_hash = ? AND tx_type IS NULL",
+            (tx_type, int(is_card), dedup_hash),
+        )
+    return False
 
 
 def apply_classification(

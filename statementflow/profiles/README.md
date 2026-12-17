@@ -39,6 +39,13 @@ name_column: "Name"             # payee; used when Description is blank
 description_column: "Description"
 category_hint_column: "Category"  # optional; the bank's own category, a rules hint
 
+# Optional: the bank's transaction-type column, and the values in it that mean
+# a card payment. A card payment is never one leg of a transfer between your
+# own accounts, so transfer pairing skips it -- without this, a purchase can
+# pair with an unrelated credit of the same amount on another account.
+type_column: "Type"
+card_types: ["Card payment"]   # NatWest: type_column "Type", card_types ["POS"]
+
 # Present only when the export carries a running balance. Its presence enables
 # the §5a balance-diff reconciliation, and backs the running_balance dedup
 # strategy. Monzo omits it; NatWest has it.

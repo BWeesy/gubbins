@@ -144,3 +144,65 @@ def test_greedy_pairing_picks_nearest_date():
     assert by_id[1].counter_account_id == "joint-current"
     assert by_id[2].category == Category.TRANSFER   # the near one paired
     assert by_id[3].category == Category.UNCATEGORISED  # the far one left unpaired -> review
+
+
+# --- card payments never pair; best match first across all candidates -------
+
+def test_card_payment_never_pairs_with_a_same_amount_credit():
+    """A card purchase and an unrelated credit of the same amount on another
+    account two days later: not a transfer, however neatly the numbers line up."""
+    txns = [
+        EngineTxn(1, "joint-current", D(2026, 8, 25), -2500, "WINE CLUB ONLINE GBR", is_card=True),
+        EngineTxn(2, "monzo-alice", D(2026, 8, 27), 2500, "SAVER OVERFUND"),
+    ]
+    by_id = _decisions_by_id(classify(txns, ruleset=_rs()))
+    assert by_id[1].category == Category.UNCATEGORISED
+    assert by_id[2].category != Category.TRANSFER
+
+
+def test_card_refund_never_pairs_either():
+    txns = [
+        EngineTxn(1, "monzo-alice", D(2026, 8, 25), -2500, "TO JOINT"),
+        EngineTxn(2, "joint-current", D(2026, 8, 25), 2500, "SHOP REFUND", is_card=True),
+    ]
+    by_id = _decisions_by_id(classify(txns, ruleset=_rs()))
+    assert by_id[1].category != Category.TRANSFER and by_id[2].category != Category.TRANSFER
+
+
+def test_card_payment_does_not_take_another_debits_true_leg():
+    """The card debit is older and has no time, so the old first-come pairing
+    let it claim the credit; the real leg is a same-second debit elsewhere."""
+    DT = dt.datetime
+    txns = [
+        EngineTxn(1, "current-alice", D(2026, 5, 13), -5400, "DIY STORE", is_card=True),
+        EngineTxn(2, "joint-current", D(2026, 5, 13), -5400, "ALICE",
+                  posted_at=DT(2026, 5, 13, 9, 30, 0)),
+        EngineTxn(3, "monzo-alice", D(2026, 5, 13), 5400, "FROM JOINT",
+                  posted_at=DT(2026, 5, 13, 9, 30, 0)),
+    ]
+    by_id = _decisions_by_id(classify(txns, ruleset=_rs()))
+    assert by_id[2].counter_account_id == "monzo-alice"
+    assert by_id[3].counter_account_id == "joint-current"
+    assert by_id[1].category == Category.UNCATEGORISED
+
+
+def test_same_second_pair_wins_over_an_older_untimed_debit():
+    """Two same-day £100 credits into the joint account, one from each person.
+    Bob's leg (another uploaded account) posts the same second as its credit;
+    Alice's comes from a bank with dates only, two days later. Ranking every
+    candidate together gives Bob his pair first, leaving Alice hers -- the old
+    oldest-debit-first order would have let whichever debit came first take
+    whichever credit had the lower id."""
+    DT = dt.datetime
+    txns = [
+        EngineTxn(10, "joint-current", D(2026, 10, 3), 10000, "BOB FOOD",
+                  posted_at=DT(2026, 10, 3, 8, 0, 0)),
+        EngineTxn(11, "joint-current", D(2026, 10, 3), 10000, "ALICE FOOD",
+                  posted_at=DT(2026, 10, 3, 8, 5, 0)),
+        EngineTxn(1, "current-alice", D(2026, 10, 2), -10000, "TO JOINT FOOD"),  # no time
+        EngineTxn(2, "monzo-bob", D(2026, 10, 3), -10000, "TO JOINT",
+                  posted_at=DT(2026, 10, 3, 8, 0, 0)),
+    ]
+    by_id = _decisions_by_id(classify(txns, ruleset=_rs()))
+    assert (by_id[2].category, by_id[10].counter_account_id) == (Category.TRANSFER, "monzo-bob")
+    assert (by_id[1].category, by_id[11].counter_account_id) == (Category.TRANSFER, "current-alice")

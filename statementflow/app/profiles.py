@@ -65,6 +65,11 @@ class CsvProfile:
     name_column: str | None = None
     description_column: str | None = None
     category_hint_column: str | None = None
+    # The bank's transaction-type column, and the values in it that mean a card
+    # payment. A card payment is never one leg of a transfer between your own
+    # accounts, so the engine never pairs one (see engine._pair_transfers).
+    type_column: str | None = None
+    card_types: tuple[str, ...] = ()
     balance_column: str | None = None
     dedup_strategy: str = "source_id"
     payee_strategy: str = "name_or_description"
@@ -123,4 +128,10 @@ def load_profile(name: str, directory: Path | None = None) -> CsvProfile:
             f"profile {name!r}: payee_strategy must be one of "
             f"{sorted(PAYEE_STRATEGIES)}, got {payee!r}"
         )
+    card_types = raw.get("card_types") or ()
+    if isinstance(card_types, str) or not all(isinstance(t, str) for t in card_types):
+        raise ValueError(f"profile {name!r}: card_types must be a list of strings")
+    if card_types and not raw.get("type_column"):
+        raise ValueError(f"profile {name!r}: card_types needs type_column")
+    raw["card_types"] = tuple(card_types)
     return CsvProfile(**raw)

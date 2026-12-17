@@ -61,3 +61,60 @@ def test_cross_account_pairing_prefers_same_timestamp(tmp_path):
     ).fetchall()
     cats = [r["category"] for r in joint]
     assert cats == [Category.TRANSFER.value, Category.UNCATEGORISED.value]
+
+
+# --- card payments are recorded from the bank's transaction type ------------
+
+def _rows(conn, account):
+    return conn.execute(
+        "SELECT tx_type, is_card, description_norm FROM transactions WHERE account_id = ?",
+        (account,)).fetchall()
+
+
+def _upload(conn, bank, account, fixture):
+    ingest_statement(conn, profile=load_profile(bank, directory=_PROFILES), account_id=account,
+                     owner="alice", uploaded_by="alice", raw=(_FIXTURES / fixture).read_bytes())
+
+
+def test_natwest_and_monzo_card_payments_are_marked(tmp_path):
+    conn = connect(tmp_path / "sf.db")
+    init_db(conn)
+    _upload(conn, "natwest", "natwest-alice", "natwest_synthetic.csv")
+    _upload(conn, "monzo", "monzo-alice", "monzo_synthetic.csv")
+    nat = _rows(conn, "natwest-alice")
+    assert {r["is_card"] for r in nat if r["tx_type"] == "POS"} == {1}
+    assert {r["is_card"] for r in nat if r["tx_type"] != "POS"} == {0}
+    mon = _rows(conn, "monzo-alice")
+    assert {r["is_card"] for r in mon if r["tx_type"] == "Card payment"} == {1}
+    assert any(r["tx_type"] != "Card payment" and not r["is_card"] for r in mon)
+
+
+def test_existing_database_is_migrated_and_natwest_backfilled(tmp_path):
+    """A database from before the type was stored: start-up adds the columns
+    and fills NatWest's from its stored hint (its Type column)."""
+    conn = connect(tmp_path / "sf.db")
+    init_db(conn)
+    _upload(conn, "natwest", "natwest-alice", "natwest_synthetic.csv")
+    _upload(conn, "monzo", "monzo-alice", "monzo_synthetic.csv")
+    conn.execute("ALTER TABLE transactions DROP COLUMN is_card")
+    conn.execute("ALTER TABLE transactions DROP COLUMN tx_type")
+    conn.commit()
+    init_db(conn)
+    nat = _rows(conn, "natwest-alice")
+    assert all(r["tx_type"] for r in nat) and any(r["is_card"] for r in nat)
+    # Monzo's type wasn't stored before, so it waits for a re-upload ...
+    assert {r["tx_type"] for r in _rows(conn, "monzo-alice")} == {None}
+    init_db(conn)  # ... and running the migration again changes nothing.
+    assert all(r["tx_type"] for r in _rows(conn, "natwest-alice"))
+
+
+def test_uploading_again_fills_a_missing_type(tmp_path):
+    conn = connect(tmp_path / "sf.db")
+    init_db(conn)
+    _upload(conn, "monzo", "monzo-alice", "monzo_synthetic.csv")
+    conn.execute("UPDATE transactions SET tx_type = NULL, is_card = 0")
+    conn.commit()
+    _upload(conn, "monzo", "monzo-alice", "monzo_synthetic.csv")
+    rows = _rows(conn, "monzo-alice")
+    assert all(r["tx_type"] for r in rows) and any(r["is_card"] for r in rows)
+    assert conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == len(rows)

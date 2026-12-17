@@ -41,6 +41,7 @@ class StatementRow:
     source_id: str  # the bank's stable txn id, or "" if the profile maps none
     category_hint: str | None  # the bank's own category, verbatim
     balance_after: int | None  # running balance after this row (pence), or None
+    tx_type: str | None = None  # the bank's transaction type, verbatim (profile.type_column)
 
 
 def _signed_amount(profile: CsvProfile, row: dict) -> int:
@@ -106,6 +107,9 @@ def _iter_rows(raw: bytes, profile: CsvProfile) -> Iterator[StatementRow]:
         hint = None
         if profile.category_hint_column:
             hint = (row.get(profile.category_hint_column) or "").strip() or None
+        tx_type = None
+        if profile.type_column:
+            tx_type = (row.get(profile.type_column) or "").strip() or None
         balance_after = None
         if profile.balance_column:
             balance_after = to_pence(row[profile.balance_column])
@@ -119,5 +123,6 @@ def _iter_rows(raw: bytes, profile: CsvProfile) -> Iterator[StatementRow]:
             time=time,
             source_id=source_id,
             category_hint=hint,
+            tx_type=tx_type,
             balance_after=balance_after,
         )
