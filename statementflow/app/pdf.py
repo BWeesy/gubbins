@@ -25,16 +25,25 @@ _MONTHS = {m: i for i, m in enumerate(
     ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"), 1)}
 
 
+_SPACES = re.compile(r"\s+")
+
+
 def pdf_lines(raw: bytes) -> list[str]:
-    """The text of every page, line by line."""
+    """The text of every page, line by line, with runs of spaces collapsed.
+
+    Uses pypdf's layout mode, which groups text into lines by position on the
+    page. The default mode does not do this reliably: depending on the pypdf
+    version and how the PDF places its text, it can put every word on its own
+    line."""
     from pypdf import PdfReader
 
     try:
         reader = PdfReader(io.BytesIO(raw))
-        pages = [page.extract_text() or "" for page in reader.pages]
+        pages = [page.extract_text(extraction_mode="layout") or "" for page in reader.pages]
     except Exception as exc:  # pypdf raises several unrelated types on bad input
         raise ValueError(f"not a readable PDF ({exc})") from None
-    return [line.strip() for page in pages for line in page.splitlines()]
+    lines = (_SPACES.sub(" ", line).strip() for page in pages for line in page.splitlines())
+    return [line for line in lines if line]
 
 
 def parse_pdf_statement(raw: bytes, profile: PdfProfile) -> list[StatementRow]:
