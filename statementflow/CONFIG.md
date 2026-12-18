@@ -101,7 +101,8 @@ income bucket.
 
 ## `categories.learned.yaml` (app-written)
 
-Written by the categories API (`POST /categories`, `PATCH /categories/{id}`,
+Written by the Categories page (`/static/categories.html`) through the
+categories API (`POST /categories`, `PATCH /categories/{id}`,
 `DELETE /categories/{id}`). Merged over `categories.yaml` when config loads:
 
 ```yaml

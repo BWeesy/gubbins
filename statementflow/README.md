@@ -44,7 +44,9 @@ cp config/rules.example.yaml    config/rules.yaml
 
 ## Setting up classification
 
-JSON endpoints for building categories and rules from real data, in a
+The **Categories** page (`/static/categories.html`) adds, renames and removes
+categories in the browser. Underneath are JSON endpoints for building categories
+and rules from real data, in a
 read → preview → apply loop. All sit behind the same identity check as the
 other data endpoints.
 
