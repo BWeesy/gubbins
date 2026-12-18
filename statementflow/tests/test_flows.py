@@ -234,3 +234,48 @@ def test_net_transfers_keeps_every_accounts_balance_on_random_graphs():
             before = sum(v for (a, b), v in edges.items() if b == n) - sum(v for (a, b), v in edges.items() if a == n)
             after = sum(v for (a, b), v in net.items() if b == n) - sum(v for (a, b), v in net.items() if a == n)
             assert before == after
+
+
+# --- refunds: a credit filed under a spending category ----------------------
+
+def test_a_refund_reduces_its_spending_flow_instead_of_counting_as_income(conn):
+    _insert(conn, account="monzo", amount=-5000, category="bills")
+    _insert(conn, account="monzo", amount=1200, category="bills")  # refund
+    conn.commit()
+    flows = flows_for_range(conn, _config(), *_MAY)
+    edges = {(e["source"], e["target"]): e["value"] for e in flows["edges"]}
+    assert edges == {("monzo", "bills"): 38.0}
+    acc = flows["summary"]["by_account"]["monzo"]
+    assert (acc["income"], acc["outflow"], acc["net"]) == (0, 3800, -3800)
+    assert flows["totals"]["invariant_ok"]
+
+
+def test_a_refund_bigger_than_the_spending_in_range_shows_the_excess_as_refunds(conn):
+    """The purchase fell before the range: the refund can't make a negative
+    flow, so the excess comes in from a 'Refunds' source and totals balance."""
+    from app.flows import REFUNDS_NODE
+
+    _insert(conn, account="monzo", amount=13200, category="bills")  # refund only
+    _insert(conn, account="monzo", amount=-2000, category="savings")
+    conn.commit()
+    flows = flows_for_range(conn, _config(), *_MAY)
+    edges = {(e["source"], e["target"]): e["value"] for e in flows["edges"]}
+    assert edges == {(REFUNDS_NODE, "monzo"): 132.0, ("monzo", "savings"): 20.0}
+    labels = {n["id"]: n["label"] for n in flows["nodes"]}
+    assert labels[REFUNDS_NODE] == "Refunds" and "bills" not in labels
+    acc = flows["summary"]["by_account"]["monzo"]
+    assert (acc["income"], acc["outflow"], acc["net"]) == (13200, 2000, 11200)
+    assert flows["totals"]["invariant_ok"]
+
+
+def test_refund_drill_downs(conn):
+    from app.flows import REFUNDS_NODE, transactions_for
+
+    _insert(conn, account="monzo", amount=-5000, category="bills")
+    _insert(conn, account="monzo", amount=1200, category="bills")
+    _insert(conn, account="monzo", amount=150000, category="income")
+    conn.commit()
+    bills = transactions_for(conn, _config(), *_MAY, category="bills")
+    assert sorted(r["amount_pence"] for r in bills) == [-5000, 1200]
+    refunds = transactions_for(conn, _config(), *_MAY, category=REFUNDS_NODE)
+    assert [r["amount_pence"] for r in refunds] == [1200]

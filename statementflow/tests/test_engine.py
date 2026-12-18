@@ -206,3 +206,20 @@ def test_same_second_pair_wins_over_an_older_untimed_debit():
     by_id = _decisions_by_id(classify(txns, ruleset=_rs()))
     assert (by_id[2].category, by_id[10].counter_account_id) == (Category.TRANSFER, "monzo-bob")
     assert (by_id[1].category, by_id[11].counter_account_id) == (Category.TRANSFER, "current-alice")
+
+
+def test_a_card_credit_is_a_refund_that_outflow_rules_can_file():
+    rules = _rs([Rule("GARDEN CENTRE", "home"), Rule("EMPLOYER", "salary")])
+    txns = [
+        EngineTxn(1, "card", D(2026, 5, 1), 13200, "GARDEN CENTRE LTD", is_card=True),
+        EngineTxn(2, "current", D(2026, 5, 1), 13200, "GARDEN CENTRE LTD"),  # not a card row
+        EngineTxn(3, "current", D(2026, 5, 2), 250000, "EMPLOYER LTD"),
+        EngineTxn(4, "card", D(2026, 5, 3), -4000, "GARDEN CENTRE LTD", is_card=True),
+    ]
+    by_id = _decisions_by_id(classify(
+        txns, ruleset=rules, outflow_buckets={"home", "other"},
+        income_buckets={"salary", "income"}))
+    assert by_id[1].category == "home"          # card refund -> the spending bucket
+    assert by_id[2].category == Category.UNCATEGORISED  # other credits: income rules only
+    assert by_id[3].category == "salary"
+    assert by_id[4].category == "home"

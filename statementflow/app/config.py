@@ -137,6 +137,22 @@ class Config:
         categories plus the static generic INCOME."""
         return self._ids_of_kind("income") | {Category.INCOME.value}
 
+    def rule_buckets(self, amount_signed: int, is_card: bool = False) -> set[str]:
+        """Buckets a rule may give a row. A debit: outflow buckets. A credit:
+        income buckets, plus outflow buckets when it is a card transaction --
+        money back from a card merchant is a refund, which goes against that
+        spending category rather than counting as income."""
+        if amount_signed > 0:
+            return self.income_buckets() | (self.outflow_buckets() if is_card else set())
+        return self.outflow_buckets()
+
+    def review_buckets(self, amount_signed: int) -> set[str]:
+        """Buckets a person may give a row on the review page. Any credit may be
+        filed as a refund against a spending category."""
+        if amount_signed > 0:
+            return self.income_buckets() | self.outflow_buckets()
+        return self.outflow_buckets()
+
     def assignable_buckets(self) -> set[str]:
         """Every assignable bucket (both kinds). The direction-specific sets
         (income_buckets / outflow_buckets) enforce that a credit only gets an
