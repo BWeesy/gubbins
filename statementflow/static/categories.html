@@ -1,0 +1,186 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT
+  StatementFlow categories (issue #44): the buckets transactions are sorted
+  into. Add one, rename any, or remove one added here (moving what uses it to
+  another category first). Changes go to categories.learned.yaml; the app never
+  writes categories.yaml. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StatementFlow — Categories</title>
+  <link rel="stylesheet" href="/static/theme.css">
+  <style>
+    .field { display: flex; flex-direction: column; gap: 0.25rem; }
+    .field > span { color: var(--muted); font-size: 0.85rem; }
+    .form-grid { display: grid; gap: 0.7rem 1rem; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); align-items: end; }
+    h2.group { font-size: 1.05rem; margin: 1.4rem 0 0.4rem; }
+    .move { display: inline-flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+<main class="review">
+  <h1>Categories</h1>
+  <p class="muted">
+    The categories transactions are sorted into. Renaming changes only the name
+    shown; rules and transactions keep pointing at the same category.
+  </p>
+
+  <div class="panel" style="margin: 1rem 0;">
+    <h2 style="margin-top:0;font-size:1.05rem;">Add a category</h2>
+    <div class="form-grid">
+      <label class="field"><span>Name</span><input id="new-label" type="text" placeholder="e.g. Water"></label>
+      <label class="field"><span>Id (used by rules; can't change later)</span><input id="new-id" type="text" placeholder="water"></label>
+      <label class="field"><span>Kind</span>
+        <select id="new-kind"><option value="outflow">Spending</option><option value="income">Income</option></select>
+      </label>
+    </div>
+    <p style="margin:0.8rem 0 0;"><button id="add">Add category</button> <span id="add-result"></span></p>
+  </div>
+
+  <p class="review-bar">
+    <span id="status" class="muted">Loading…</span>
+    <span id="note" class="note" hidden></span>
+  </p>
+  <div id="groups"></div>
+
+  <p style="margin-top: 1rem;">
+    <a href="/static/review.html">Review queue →</a> · <a href="/static/rules.html">Remembered rules</a> · <a href="/">Back to the flow</a>
+  </p>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    let CATS = [];
+
+    function el(tag, className, textContent) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (textContent !== undefined) node.textContent = textContent;
+      return node;
+    }
+    const plural = (n, word) => `${n} ${n === 1 ? word : word.endsWith('y') ? word.slice(0, -1) + 'ies' : word + 's'}`;
+    const slug = (label) => label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+    function meta(c) {
+      const parts = [c.id, plural(c.transactions, 'transaction')];
+      const rules = c.hand_rules + c.learned_rules;
+      if (rules) parts.push(plural(rules, 'rule') + (c.hand_rules ? ` (${c.hand_rules} in rules.yaml)` : ''));
+      if (c.source === 'hand') parts.push('defined in categories.yaml');
+      if (c.source === 'default') parts.push('built-in default');
+      if (c.source === 'structural') parts.push('built in, always there');
+      return parts.join(' · ');
+    }
+
+    function showError(message) {
+      const note = $('#note'); note.className = 'warn'; note.textContent = message; note.hidden = false;
+    }
+
+    function categoryFor(c) {
+      const li = el('li', 'item');
+      const head = el('div', 'item-head');
+      const what = el('div', 'item-what');
+      what.append(el('div', 'item-desc', c.label), el('div', 'item-meta', meta(c)));
+      head.append(what);
+      li.append(head);
+      if (c.source === 'structural') return li;
+
+      const controls = el('div', 'item-controls');
+      const label = el('input', 'grow'); label.type = 'text'; label.value = c.label;
+      label.setAttribute('aria-label', `Name of ${c.label}`);
+      const rename = el('button', '', 'Rename');
+      rename.onclick = () => send('PATCH', `/categories/${encodeURIComponent(c.id)}`,
+        { label: label.value }, `Renamed to “${label.value.trim()}”`);
+      controls.append(label, rename);
+
+      if (c.source !== 'app') {
+        controls.append(el('span', 'muted', 'Remove it in categories.yaml'));
+      } else if (c.hand_rules) {
+        controls.append(el('span', 'muted', 'rules.yaml uses it, so edit those rules before removing it'));
+      } else if (c.transactions || c.learned_rules) {
+        const move = el('span', 'move');
+        const target = el('select');
+        target.setAttribute('aria-label', `Move ${c.label} to`);
+        for (const o of CATS.filter(o => o.kind === c.kind && o.id !== c.id)) {
+          const opt = el('option', '', o.label); opt.value = o.id; target.append(opt);
+        }
+        const go = el('button', 'danger', 'Move and remove');
+        go.onclick = () => {
+          const to = target.options[target.selectedIndex].text;
+          if (confirm(`Move ${plural(c.transactions, 'transaction')} and ${plural(c.learned_rules, 'rule')} from “${c.label}” to “${to}”, then remove “${c.label}”?`))
+            send('DELETE', `/categories/${encodeURIComponent(c.id)}?reassign_to=${encodeURIComponent(target.value)}`,
+              null, `Moved to “${to}” and removed “${c.label}”`);
+        };
+        move.append(el('span', 'muted', 'Move to'), target, go);
+        controls.append(move);
+      } else {
+        const remove = el('button', 'danger', 'Remove');
+        remove.onclick = () => {
+          if (confirm(`Remove the category “${c.label}”?`))
+            send('DELETE', `/categories/${encodeURIComponent(c.id)}`, null, `Removed “${c.label}”`);
+        };
+        controls.append(remove);
+      }
+      li.append(controls);
+      return li;
+    }
+
+    async function load() {
+      CATS = (await (await fetch('/categories')).json()).categories;
+      const groups = $('#groups');
+      groups.innerHTML = '';
+      const sections = [
+        ['Spending', c => c.kind === 'outflow' && c.source !== 'structural'],
+        ['Income', c => c.kind === 'income' && c.source !== 'structural'],
+        ['Built in', c => c.source === 'structural'],
+      ];
+      for (const [title, keep] of sections) {
+        const rows = CATS.filter(keep);
+        if (!rows.length) continue;
+        groups.append(el('h2', 'group', title));
+        const list = el('ul', 'queue');
+        for (const c of rows.sort((a, b) => a.label.localeCompare(b.label))) list.append(categoryFor(c));
+        groups.append(list);
+      }
+      const own = CATS.filter(c => c.source !== 'structural').length;
+      $('#status').textContent = plural(own, 'category');
+    }
+
+    async function send(method, url, body, message) {
+      for (const b of document.querySelectorAll('button')) b.disabled = true;
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      for (const b of document.querySelectorAll('button')) b.disabled = false;
+      if (!res.ok) {
+        const detail = (await res.json().catch(() => ({}))).detail || res.status;
+        const text = typeof detail === 'string' ? detail : (detail.message || JSON.stringify(detail));
+        if (method !== 'POST') showError(text);
+        return { error: text };
+      }
+      await load();
+      const note = $('#note'); note.className = 'note'; note.textContent = message; note.hidden = false;
+      return {};
+    }
+
+    let idEdited = false;
+    $('#new-id').oninput = () => { idEdited = $('#new-id').value !== ''; };
+    $('#new-label').oninput = () => { if (!idEdited) $('#new-id').value = slug($('#new-label').value); };
+
+    $('#add').onclick = async () => {
+      const label = $('#new-label').value.trim();
+      const out = $('#add-result');
+      const r = await send('POST', '/categories',
+        { label, id: $('#new-id').value.trim() || slug(label), kind: $('#new-kind').value },
+        `Added “${label}” — it's in the review page's list now`);
+      if (r.error) { out.className = 'warn'; out.textContent = r.error; return; }
+      out.textContent = '';
+      $('#new-label').value = ''; $('#new-id').value = ''; idEdited = false;
+    };
+
+    load();
+  </script>
+</main>
+</body>
+</html>
