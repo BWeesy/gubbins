@@ -2,8 +2,8 @@
 """Build tiny text-only PDFs for tests, so no real statement is ever committed.
 
 ``make_pdf(pages)`` takes a list of pages, each a list of text lines, and
-returns PDF bytes with one line per row (Helvetica, top to bottom). pypdf reads
-the lines back in order, as it does a real bank statement's text layer.
+returns PDF bytes with one line per row (Helvetica, top to bottom), each word
+placed separately as in a real bank statement's text layer.
 """
 
 from __future__ import annotations
@@ -24,10 +24,15 @@ def make_pdf(pages: list[list[str]]) -> bytes:
     pages_id = len(objects) + 1 + 2 * len(pages)  # reserved: after every page + stream
     kids = []
     for lines in pages:
-        ops = ["BT", "/F1 9 Tf", "11 TL", "40 800 Td"]
-        for line in lines:
-            ops.append(f"({_escape(line)}) Tj T*")
-        ops.append("ET")
+        # Each word is its own text object at an absolute position, as in real
+        # bank statements: text extraction has to rebuild the lines itself.
+        ops = []
+        for row, line in enumerate(lines):
+            x, y = 40.0, 800 - 11 * row
+            for word in line.split(" "):
+                if word:
+                    ops.append(f"BT /F1 9 Tf 1 0 0 1 0 0 Tm {x:.1f} {y} Td ({_escape(word)}) Tj ET")
+                x += 7.0 * (len(word) + 1)  # roomy, so no word overlaps the next
         stream = "\n".join(ops).encode("cp1252")
         content = add(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
         kids.append(add(
