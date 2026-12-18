@@ -27,9 +27,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 
 from . import __version__
@@ -50,6 +48,7 @@ from .flows import data_date_range, flows_for_range, transactions_for
 from .ingest import ingest_statement
 from .money import format_pence
 from .profiles import load_profile
+from .static_files import FreshStaticFiles, fresh_file_response
 from .text import normalise_match
 from .rules import (
     RuleSet, forget_learned, learned_rules, load_ruleset, merge_learned, remember_payee,
@@ -59,7 +58,7 @@ from .rules import (
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI(title="StatementFlow", version=__version__)
-app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+app.mount("/static", FreshStaticFiles(directory=_STATIC_DIR), name="static")
 
 
 # --- settings & dependencies --------------------------------------------
@@ -170,8 +169,8 @@ def healthz() -> dict[str, str]:
 
 
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(_STATIC_DIR / "index.html")
+def index(request: Request) -> Response:
+    return fresh_file_response(_STATIC_DIR / "index.html", request.headers)
 
 
 @app.post("/upload")
