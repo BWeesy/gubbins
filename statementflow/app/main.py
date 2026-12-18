@@ -212,6 +212,7 @@ async def upload(
             uploaded_by=uploader or "local",
             raw=raw,
             raw_dir=settings.raw_dir,
+            source_suffix=".pdf" if profile.format == "pdf" else ".csv",
         )
     except (ValueError, KeyError) as exc:
         # A wrong-bank file, a bad column, or a non-CSV upload -- surface it

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# NatWest credit card -- monthly PDF statements. The parser is
+# app/pdf.py:_natwest_credit_card. Amounts follow the card's own convention: a
+# plain amount is spending or debt, a trailing "-" is a payment or refund. The
+# parser checks every statement's rows against its own opening and closing
+# balance and refuses the file if they don't add up.
+name: natwest-credit-card
+format: pdf
+pdf_layout: natwest_credit_card
+# Card spending is never one leg of a transfer; payments to the card can pair
+# with the current account's repayments.
+card_types: ["Card"]

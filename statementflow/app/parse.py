@@ -56,11 +56,16 @@ def _signed_amount(profile: CsvProfile, row: dict) -> int:
 
 
 def parse_statement(raw: bytes, profile: CsvProfile) -> list[StatementRow]:
-    """Parse a raw CSV export into StatementRows using ``profile``.
+    """Parse a raw export into StatementRows using ``profile``: a CSV here, or a
+    PDF via ``pdf.py`` when the profile is a ``PdfProfile``.
 
     When the profile marks the export ``reverse`` (newest-first, e.g. NatWest),
     rows are flipped to chronological order so ``seq`` and opening/closing come
     out right downstream."""
+    if profile.format == "pdf":
+        from .pdf import parse_pdf_statement
+
+        return parse_pdf_statement(raw, profile)
     rows = list(_iter_rows(raw, profile))
     if profile.reverse:
         rows.reverse()

@@ -1,7 +1,7 @@
 # Builds statementflow as a self-contained executable backed by a nixpkgs
 # Python, rather than fetching dependencies with uv at runtime. uv's managed
 # Pythons do not run on NixOS; here the interpreter already has fastapi,
-# uvicorn, pyyaml and python-multipart on its path, so a plain
+# uvicorn, pyyaml, python-multipart and pypdf on its path, so a plain
 # `python -m uvicorn app.main:app` entry point works and stays pure, offline
 # and reproducible. Dependency versions come from the consuming nixpkgs channel
 # rather than the committed uv.lock, which is the normal Nix model.
@@ -17,6 +17,7 @@ let
     uvicorn
     pyyaml
     python-multipart
+    pypdf
   ]);
 
   # Track the app's own __version__ so the two never drift.

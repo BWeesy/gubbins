@@ -11,9 +11,9 @@ Every profile must be confirmed against one real, anonymised export before being
 trusted -- do not assume column layouts (brief §7). Banks whose export capability
 is limited especially need verifying before a layout is assumed.
 
-This is the CSV profile specifically. Other source formats the brief anticipates
-(QIF; PDF later) would get their own sibling profile type -- hence ``CsvProfile``
-rather than a generic name.
+This is mostly the CSV profile. PDF statements (products a bank only offers as
+PDFs, often credit cards) get the sibling ``PdfProfile``: a PDF has no columns to
+map, so the profile just names a layout parser in ``pdf.py``.
 """
 
 from __future__ import annotations
@@ -75,7 +75,47 @@ class CsvProfile:
     payee_strategy: str = "name_or_description"
 
 
-def load_profile(name: str, directory: Path | None = None) -> CsvProfile:
+#: PDF layouts ``pdf.py`` can read. Kept here (not imported from pdf.py) so
+#: profiles load without the PDF library; a test checks the two agree.
+PDF_LAYOUTS = ("natwest_credit_card",)
+
+
+@dataclass(frozen=True, slots=True)
+class PdfProfile:
+    """A bank whose statements come as PDFs. ``pdf_layout`` names the parser in
+    ``pdf.py``, which knows that bank's page layout. Rows get a stable id from
+    the statement itself, so dedup is always by source id. The parser marks
+    each row's type; ``card_types`` are the ones that are card payments (never
+    paired as transfers)."""
+
+    name: str
+    pdf_layout: str
+    format: str = "pdf"
+    card_types: tuple[str, ...] = ()
+    dedup_strategy: str = "source_id"
+    payee_strategy: str = "name_or_description"
+    # Fields the CSV-oriented code reads; a PDF has no such columns.
+    type_column: str | None = None
+    category_hint_column: str | None = None
+    reverse: bool = False
+
+
+def _load_pdf_profile(name: str, raw: dict) -> PdfProfile:
+    known = {f.name for f in fields(PdfProfile)} - {"type_column", "category_hint_column", "reverse"}
+    unknown = set(raw) - known
+    if unknown:
+        raise ValueError(f"profile {name!r} has unknown key(s): {', '.join(sorted(unknown))}")
+    if raw.get("pdf_layout") not in PDF_LAYOUTS:
+        raise ValueError(
+            f"profile {name!r}: pdf_layout must be one of {list(PDF_LAYOUTS)}, "
+            f"got {raw.get('pdf_layout')!r}")
+    card_types = raw.get("card_types") or ()
+    if isinstance(card_types, str) or not all(isinstance(t, str) for t in card_types):
+        raise ValueError(f"profile {name!r}: card_types must be a list of strings")
+    return PdfProfile(**{**raw, "card_types": tuple(card_types)})
+
+
+def load_profile(name: str, directory: Path | None = None) -> CsvProfile | PdfProfile:
     """Load and validate a CSV bank profile by name (e.g. "monzo").
 
     Unknown keys are fatal, with the offending key named -- the same strict
@@ -88,6 +128,9 @@ def load_profile(name: str, directory: Path | None = None) -> CsvProfile:
     if not isinstance(raw, dict):
         raise ValueError(f"profile {name!r} must be a YAML mapping")
 
+    if raw.get("format") == "pdf":
+        return _load_pdf_profile(name, raw)
+
     known = {f.name for f in fields(CsvProfile)}
     unknown = set(raw) - known
     if unknown:
@@ -96,7 +139,7 @@ def load_profile(name: str, directory: Path | None = None) -> CsvProfile:
         )
     if raw.get("format", "csv") != "csv":
         raise ValueError(
-            f"profile {name!r}: this is a CSV profile; unsupported format "
+            f"profile {name!r}: format must be csv or pdf; unsupported format "
             f"{raw.get('format')!r}"
         )
 
