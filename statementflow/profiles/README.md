@@ -19,7 +19,7 @@ and conventions — so they live in the public repo. One YAML file per bank
 ```yaml
 # monzo.yaml (illustrative — verify against a real export before use)
 name: monzo
-format: csv                     # only "csv" is supported so far
+format: csv                     # "csv", or "pdf" (see PDF statements below)
 encoding: utf-8
 skip_preamble: 0                # header/preamble lines to drop before the header row
 
@@ -97,3 +97,28 @@ The parser (`app/parse.py`) applies a profile to a raw export and yields
 `app.models.Transaction` values in the internal signed-value schema (integer
 pence). All per-bank quirks are absorbed here so everything downstream sees one
 uniform shape.
+
+## PDF statements
+
+Some banks offer no CSV for some products (credit cards are often PDF-only). A PDF profile has no columns to map; it names a layout parser in
+`app/pdf.py` that knows that bank's page layout:
+
+```yaml
+# natwest-credit-card.yaml
+name: natwest-credit-card
+format: pdf
+pdf_layout: natwest_credit_card   # a parser in app/pdf.py
+card_types: ["Card"]              # row types that are card payments (never paired)
+```
+
+The layout parser gives each row a stable id from the statement (its reference
+number and date), so re-uploading a statement adds nothing. It also checks its
+rows against the statement's own opening and closing balances and refuses the
+file if they don't add up, so a changed layout fails loudly instead of giving
+wrong numbers.
+
+In `natwest_credit_card`, amounts are read from the card's side: a plain amount
+is spending, a trailing `-` is a payment or refund. Spending is stored as money
+out and payments as money in, so a card balance reads like an overdraft:
+owing money is negative, and a card in credit is positive. Payments to the card
+pair as transfers with the repayments from the current account.

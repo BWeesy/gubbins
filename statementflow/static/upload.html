@@ -12,7 +12,7 @@
 <body>
 <main style="max-width: 40rem;">
   <h1>Upload statement</h1>
-  <p class="muted">Pick the account the export is from, choose its CSV file, and import.
+  <p class="muted">Pick the account the export is from, choose its file, and import.
      Re-uploading an overlapping export is safe — duplicates are ignored.</p>
 
   <div class="panel" style="margin-top: 1rem;">
@@ -21,8 +21,8 @@
       <select id="account" style="width:100%;margin-top:0.25rem;"></select>
     </label>
     <label style="display:block;margin-bottom:0.8rem;">
-      CSV file<br>
-      <input type="file" id="file" accept=".csv,text/csv" style="width:100%;margin-top:0.25rem;">
+      Statement file (CSV, or PDF for banks that only offer PDFs)<br>
+      <input type="file" id="file" accept=".csv,text/csv,.pdf,application/pdf" style="width:100%;margin-top:0.25rem;">
     </label>
     <button id="go">Import</button>
     <div id="result" style="margin-top:0.8rem;"></div>
@@ -51,7 +51,7 @@
     els('go').onclick = async () => {
       const file = els('file').files[0];
       const result = els('result');
-      if (!file) { result.innerHTML = '<span class="warn">Choose a CSV file first.</span>'; return; }
+      if (!file) { result.innerHTML = '<span class="warn">Choose a statement file first.</span>'; return; }
       const btn = els('go'); btn.disabled = true; result.textContent = 'Importing…';
 
       const fd = new FormData();
