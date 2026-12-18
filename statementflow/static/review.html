@@ -66,12 +66,23 @@
       const controls = el('div', 'item-controls');
       const select = el('select');
       select.setAttribute('aria-label', 'Bucket');
-      // Income rows get income buckets; outflow rows get outflow buckets.
-      const buckets = item.kind === 'income' ? INCOME_BUCKETS : OUTFLOW_BUCKETS;
-      for (const b of buckets) {
-        const opt = el('option', '', LABELS[b] || b);
-        opt.value = b;
-        select.appendChild(opt);
+      // Outflow rows get outflow buckets. Income rows get income buckets, then
+      // the outflow ones as refunds (netted against that spending).
+      const addOptions = (parent, buckets) => {
+        for (const b of buckets) {
+          const opt = el('option', '', LABELS[b] || b);
+          opt.value = b;
+          parent.appendChild(opt);
+        }
+      };
+      if (item.kind === 'income') {
+        const income = el('optgroup'); income.label = 'Income';
+        const refund = el('optgroup'); refund.label = 'Refund to spending';
+        addOptions(income, INCOME_BUCKETS);
+        addOptions(refund, OUTFLOW_BUCKETS);
+        select.append(income, refund);
+      } else {
+        addOptions(select, OUTFLOW_BUCKETS);
       }
 
       const remember = el('label', 'remember');

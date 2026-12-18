@@ -27,6 +27,12 @@ is cancelled out of the drawing, because a Sankey cannot draw a loop. Every
 account's net position is unchanged by this, and the per-account summary still
 counts every transfer in and out. An uncategorised debit is shown as
 ``other`` (the brief's default) while remaining in the review queue.
+
+A credit filed under a spending (outflow) category is a refund: it reduces that
+account's flow into the category instead of counting as income. When a range
+holds more refunds than spending for an account and category (the purchase fell
+before the range), the excess is drawn as income from a "Refunds" source, so
+the totals still balance.
 """
 
 from __future__ import annotations
@@ -41,6 +47,9 @@ from .money import format_pence
 
 INCOME_NODE = "income"
 OTHER_SINK = Category.OTHER.value
+#: Income source for refunds that outweigh the spending they refund in a range.
+#: Not a category id (those are lower-case words), so it cannot collide.
+REFUNDS_NODE = "refunds:excess"
 
 
 def data_date_range(conn: Connection) -> dict:
@@ -118,6 +127,7 @@ def flows_for_range(
     _blank = {"income": 0, "outflow": 0, "transfers_in": 0, "transfers_out": 0}
     summ: dict[str, dict[str, int]] = defaultdict(lambda: dict(_blank))
 
+    outflow = config.outflow_buckets()
     for r in rows:
         acc, amt, cat = r["account_id"], r["amount_signed"], r["category"]
         accounts.add(acc)
@@ -132,12 +142,25 @@ def flows_for_range(
                 s["transfers_out"] += -amt
             else:
                 s["transfers_in"] += amt
+        elif amt > 0 and cat in outflow:  # a refund against that spending
+            account_sink[(acc, cat)] -= amt
+            s["outflow"] -= amt
         elif amt > 0:
             income_edges[(_income_source_for(cat, split_unreviewed), acc)] += amt
             s["income"] += amt
         elif amt < 0:
             account_sink[(acc, _sink_for(cat, split_unreviewed))] += -amt
             s["outflow"] += -amt
+
+    # Refunds that outweigh the spending in range: draw the excess as income.
+    for (acc, sink), pence in list(account_sink.items()):
+        if pence < 0:
+            income_edges[(REFUNDS_NODE, acc)] += -pence
+            summ[acc]["income"] += -pence
+            summ[acc]["outflow"] += -pence
+            del account_sink[(acc, sink)]
+        elif pence == 0:
+            del account_sink[(acc, sink)]
 
     # Any account referenced only as a transfer destination still needs a node.
     for _src, dst in transfer_edges:
@@ -333,6 +356,10 @@ def transactions_for(
     if category == OTHER_SINK:  # generic outflow: reviewed 'other' + uncategorised debits
         where.append("((category = ?) OR (category = 'uncategorised' AND amount_signed < 0))")
         params.append(OTHER_SINK)
+    elif category == REFUNDS_NODE:  # every refund: a credit in a spending category
+        outflow = sorted(config.outflow_buckets())
+        where.append(f"amount_signed > 0 AND category IN ({','.join('?' * len(outflow))})")
+        params += outflow
     elif category == INCOME_NODE:  # generic income: 'income' + uncategorised credits
         where.append("((category = ?) OR (category = 'uncategorised' AND amount_signed > 0))")
         params.append(INCOME_NODE)
@@ -370,7 +397,7 @@ def _income_source_for(category: str, split_unreviewed: bool) -> str:
     when it stays its own node. Symmetric to ``_sink_for``."""
     if category == Category.UNCATEGORISED.value:
         return category if split_unreviewed else INCOME_NODE
-    return category
+    return category  # (REFUNDS_NODE edges are added directly, not via here)
 
 
 def _sink_label(config: Config, sink: str) -> str:
@@ -387,5 +414,7 @@ def _income_label(config: Config, source: str) -> str:
     the configured label or a title-cased fallback."""
     if source == INCOME_NODE:
         return "Income"
+    if source == REFUNDS_NODE:
+        return "Refunds"
     category = config.categories.get(source)
     return category.label if category is not None else source.replace("_", " ").title()

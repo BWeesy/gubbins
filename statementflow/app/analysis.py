@@ -19,7 +19,7 @@ from .rules import Rule, RuleSet
 
 _TXN_COLUMNS = (
     "id, account_id, owner, date, amount_signed, description_raw, description_norm, "
-    "payee_norm, category, category_hint, counter_account_id, reviewed"
+    "payee_norm, category, category_hint, counter_account_id, reviewed, is_card"
 )
 
 
@@ -36,9 +36,9 @@ def _label(config: Config, account_id: str) -> str:
     return account.label if account else account_id
 
 
-def _allowed(config: Config, amount_signed: int) -> set[str]:
-    """The buckets a rule may assign to a row of this direction."""
-    return config.income_buckets() if amount_signed > 0 else config.outflow_buckets()
+def _allowed(config: Config, row) -> set[str]:
+    """The buckets a rule may assign to this row (see Config.rule_buckets)."""
+    return config.rule_buckets(row["amount_signed"], bool(row["is_card"]))
 
 
 def export_transactions(
@@ -100,7 +100,7 @@ def payee_summary(
         total = sum(r["amount_signed"] for r in rows)
         rules: Counter = Counter()
         for r in rows:
-            rule = ruleset.rule_for(r["description_norm"], _allowed(config, r["amount_signed"]))
+            rule = ruleset.rule_for(r["description_norm"], _allowed(config, r))
             rules[rule.match if rule else None] += 1
         out.append({
             "payee": payee,
@@ -143,7 +143,7 @@ def rule_stats(
     decides: Counter = Counter()
     for d in decisions if decisions is not None else _plan(conn, config, ruleset):
         r = rows[d.txn_id]
-        rule = ruleset.rule_for(r["description_norm"], _allowed(config, r["amount_signed"]))
+        rule = ruleset.rule_for(r["description_norm"], _allowed(config, r))
         if rule is not None and rule.bucket == d.category:
             decides[(rule.match, rule.source)] += 1
     rows = list(rows.values())
@@ -175,7 +175,7 @@ def preview_rules(
         r = current[d.txn_id]
         if d.category == r["category"]:
             continue
-        rule = ruleset.rule_for(r["description_norm"], _allowed(config, r["amount_signed"]))
+        rule = ruleset.rule_for(r["description_norm"], _allowed(config, r))
         changes.append({
             "id": r["id"],
             "date": r["date"],
