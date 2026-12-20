@@ -106,14 +106,18 @@ def test_assign_bucket_removes_from_queue(client):
     assert len(tc.get("/review").json()["items"]) == 5
 
 
-def test_income_row_takes_income_buckets_only(client):
+def test_income_row_takes_income_or_refund_buckets(client):
     tc, _ = client
     _upload(tc)
-    salary = next(i for i in tc.get("/review").json()["items"] if i["kind"] == "income")
-    # An outflow bucket is rejected for a credit...
-    assert tc.post(f"/review/{salary['id']}", json={"bucket": "savings"}).status_code == 422
-    # ...the generic income bucket is accepted.
-    assert tc.post(f"/review/{salary['id']}", json={"bucket": "income"}).status_code == 200
+    items = tc.get("/review").json()["items"]
+    credit = next(i for i in items if i["kind"] == "income")
+    debit = next(i for i in items if i["kind"] == "outflow")
+    # A credit may be filed as a refund against a spending bucket...
+    assert tc.post(f"/review/{credit['id']}", json={"bucket": "savings"}).status_code == 200
+    # ...or as income.
+    assert tc.post(f"/review/{credit['id']}", json={"bucket": "income"}).status_code == 200
+    # A debit still never takes an income bucket.
+    assert tc.post(f"/review/{debit['id']}", json={"bucket": "income"}).status_code == 422
 
 
 def test_remember_learns_payee_token_not_full_description(client):

@@ -513,12 +513,9 @@ def post_review(
     if row is None:
         raise HTTPException(status_code=404, detail="unknown transaction")
 
-    # A credit may only get an income bucket; a debit only an outflow bucket.
-    allowed = (
-        config.income_buckets() if row["amount_signed"] > 0
-        else config.outflow_buckets()
-    )
-    if bucket not in allowed:
+    # A debit only gets an outflow bucket. A credit gets an income bucket, or an
+    # outflow bucket as a refund against that spending.
+    if bucket not in config.review_buckets(row["amount_signed"]):
         raise HTTPException(
             status_code=422,
             detail=f"bucket {decision.bucket!r} is not valid for this transaction",

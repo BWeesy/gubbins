@@ -12,7 +12,9 @@ the remaining per-transaction steps then run in order:
      ``counter_account_id``.
   2. Else a debit to a known own destination -> TRANSFER (the opposite leg was
      never uploaded; ``counter_account_id`` is the configured account).
-  3. Else a credit from external -> INCOME.
+  3. Else a credit from external -> income rules -> an income bucket. A card
+     credit (a refund from a merchant) may also take an outflow bucket: it is
+     then netted against that spending category.
   4. Else a debit -> rules -> a bucket, or UNCATEGORISED when no rule matches
      (surfaced by the review UI; treated as OTHER for display in Phase 3).
 
@@ -154,8 +156,12 @@ def classify(
             decisions.append(Decision(t.id, bucket or Category.UNCATEGORISED.value))
         elif t.amount_signed > 0:
             # 3. Credit -> income rules -> income bucket, or UNCATEGORISED
-            # (needs review, shown as generic income in the Sankey).
-            bucket = ruleset.bucket_for(t.description_norm, income_buckets)
+            # (needs review, shown as generic income in the Sankey). A card
+            # credit is a refund, so outflow rules may file it too.
+            allowed = income_buckets
+            if t.is_card and income_buckets is not None and outflow_buckets is not None:
+                allowed = income_buckets | outflow_buckets
+            bucket = ruleset.bucket_for(t.description_norm, allowed)
             decisions.append(Decision(t.id, bucket or Category.UNCATEGORISED.value))
         else:
             # Zero-value rows: needs review rather than fabricating a category.

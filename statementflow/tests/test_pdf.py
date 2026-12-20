@@ -103,3 +103,19 @@ def test_upload_is_idempotent_and_payments_pair_with_the_current_account(tmp_pat
         "SELECT description_norm, counter_account_id FROM transactions WHERE category = 'transfer'"
     ).fetchall())
     assert pairs == {"TO CARD": "card", "FASTER PAYMENT RECEIVED - THANK YOU": "current"}
+
+
+def test_a_card_refund_is_filed_by_the_purchases_rule(tmp_path):
+    from app.rules import Rule
+
+    conn = connect(tmp_path / "sf.db")
+    init_db(conn)
+    ingest_statement(conn, profile=PROFILE, account_id="card", owner="alice",
+                     uploaded_by="alice", raw=card_statement(), source_suffix=".pdf")
+    classify_stored(conn, ruleset=RuleSet(rules=(Rule("BIG SHOP", "shopping"),),
+                                          known_destinations=()),
+                    outflow_buckets={"shopping", "other"}, income_buckets={"income"})
+    got = sorted(conn.execute(
+        "SELECT amount_signed, category FROM transactions WHERE description_norm = 'BIG SHOP LONDON'"
+    ).fetchall(), key=lambda r: r[0])
+    assert [tuple(r) for r in got] == [(-14100, "shopping"), (2000, "shopping")]

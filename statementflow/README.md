@@ -25,6 +25,11 @@ authoritative design is the project brief.
   **Transfer**; external credit → **Income**; other debits → the four outflow
   buckets via rules (default **Other**). A review UI handles the rest and learns
   new rules.
+- A **refund** is a credit filed under a spending category: it reduces that
+  category instead of counting as income. Rules file card refunds this way (a
+  refund from a shop matches the same rule as the purchase); the review page
+  can file any credit as a refund. Refunds that outweigh the spending in the
+  chosen range show as a small **Refunds** income source.
 - `GET /flows?start=YYYY-MM-DD&end=YYYY-MM-DD` returns Sankey nodes + weighted edges, plus each
   account's **net delta**, cross-checked against its balance change as a free
   data-quality signal.
